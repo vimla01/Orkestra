@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	appsv1 "k8s.io/api/apps/v1"
@@ -24,6 +25,10 @@ type State struct {
 	Version     int               `json:"version"`
 	Clusters    []ClusterState    `json:"clusters"`
 	Deployments []DeploymentState `json:"deployments"`
+
+	// Policies are the propagation policies. The field is absent in files
+	// written before policy-based scheduling existed, which load as none.
+	Policies []*policy.Policy `json:"policies,omitempty"`
 }
 
 // ClusterState is a registered cluster as saved to disk. Health fields are
@@ -85,13 +90,13 @@ func (s *FileStore) Load() (*State, error) {
 	return &state, nil
 }
 
-// Persist snapshots the registry and engine and writes them to disk.
-// Snapshotting under the store's lock guarantees that when saves race, the
-// last write holds the latest state.
-func (s *FileStore) Persist(reg *registry.Registry, engine *propagation.Engine) error {
+// Persist snapshots the registry, engine and policies and writes them to
+// disk. Snapshotting under the store's lock guarantees that when saves race,
+// the last write holds the latest state.
+func (s *FileStore) Persist(reg *registry.Registry, engine *propagation.Engine, policies *policy.Store) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(Snapshot(reg, engine))
+	return s.write(Snapshot(reg, engine, policies))
 }
 
 // write saves state atomically: it writes a temp file in the same directory,
@@ -131,12 +136,17 @@ func (s *FileStore) write(state *State) error {
 	return nil
 }
 
-// Snapshot captures the current registry and engine contents as a State.
-func Snapshot(reg *registry.Registry, engine *propagation.Engine) *State {
+// Snapshot captures the current registry, engine and policy contents as a
+// State.
+func Snapshot(reg *registry.Registry, engine *propagation.Engine, policies *policy.Store) *State {
 	state := &State{
 		Version:     stateVersion,
 		Clusters:    []ClusterState{},
 		Deployments: []DeploymentState{},
+	}
+
+	if policies != nil {
+		state.Policies = policies.List()
 	}
 
 	for _, c := range reg.List() {
@@ -164,8 +174,10 @@ func Snapshot(reg *registry.Registry, engine *propagation.Engine) *State {
 	return state
 }
 
-// Restore loads a saved State into the registry and engine.
-func Restore(state *State, reg *registry.Registry, engine *propagation.Engine) {
+// Restore loads a saved State into the registry, engine and policy store.
+// It returns any policies that could not be restored because they are no
+// longer valid; everything else is loaded regardless.
+func Restore(state *State, reg *registry.Registry, engine *propagation.Engine, policies *policy.Store) []error {
 	clusters := make([]*registry.ClusterInfo, 0, len(state.Clusters))
 	for _, c := range state.Clusters {
 		clusters = append(clusters, &registry.ClusterInfo{
@@ -191,4 +203,9 @@ func Restore(state *State, reg *registry.Registry, engine *propagation.Engine) {
 		})
 	}
 	engine.Restore(records)
+
+	if policies == nil {
+		return nil
+	}
+	return policies.Restore(state.Policies)
 }

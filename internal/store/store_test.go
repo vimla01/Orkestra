@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
@@ -51,16 +52,16 @@ spec:
         image: nginx:1.25
 `
 
-// newControlPlane returns a fresh registry and engine backed by one shared
-// fake cluster client.
-func newControlPlane() (*registry.Registry, *propagation.Engine) {
+// newControlPlane returns a fresh registry, engine and policy store backed
+// by one shared fake cluster client.
+func newControlPlane() (*registry.Registry, *propagation.Engine, *policy.Store) {
 	cs := fake.NewSimpleClientset()
 	factory := func(string) (kubernetes.Interface, error) { return cs, nil }
 	logger := logrus.New()
 	logger.SetOutput(io.Discard)
 
 	reg := registry.NewRegistry(factory)
-	return reg, propagation.NewEngine(reg, factory, logger)
+	return reg, propagation.NewEngine(reg, factory, logger), policy.NewStore()
 }
 
 func writeKubeconfig(t *testing.T) string {
@@ -108,7 +109,7 @@ func TestPersistAndRestoreRoundTrip(t *testing.T) {
 	kubeconfig := writeKubeconfig(t)
 
 	// First "run": register, propagate, save.
-	reg, engine := newControlPlane()
+	reg, engine, policies := newControlPlane()
 	if _, err := reg.Register("cluster-a", kubeconfig, map[string]string{"region": "eu-west"}); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
@@ -122,7 +123,7 @@ func TestPersistAndRestoreRoundTrip(t *testing.T) {
 	if _, err := engine.Propagate(context.Background(), deployment, []string{"cluster-a"}); err != nil {
 		t.Fatalf("Propagate failed: %v", err)
 	}
-	if err := s.Persist(reg, engine); err != nil {
+	if err := s.Persist(reg, engine, policies); err != nil {
 		t.Fatalf("Persist failed: %v", err)
 	}
 
@@ -131,8 +132,8 @@ func TestPersistAndRestoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	reg2, engine2 := newControlPlane()
-	Restore(state, reg2, engine2)
+	reg2, engine2, policies2 := newControlPlane()
+	Restore(state, reg2, engine2, policies2)
 
 	cluster, err := reg2.Get("cluster-a")
 	if err != nil {
@@ -163,10 +164,10 @@ func TestPersistAndRestoreRoundTrip(t *testing.T) {
 func TestPersistLeavesNoTempFiles(t *testing.T) {
 	dir := t.TempDir()
 	s := NewFileStore(filepath.Join(dir, "state.json"))
-	reg, engine := newControlPlane()
+	reg, engine, policies := newControlPlane()
 
 	for i := 0; i < 3; i++ {
-		if err := s.Persist(reg, engine); err != nil {
+		if err := s.Persist(reg, engine, policies); err != nil {
 			t.Fatalf("Persist failed: %v", err)
 		}
 	}
@@ -186,14 +187,15 @@ func TestChangeHooksPersistAutomatically(t *testing.T) {
 	s := NewFileStore(path)
 	kubeconfig := writeKubeconfig(t)
 
-	reg, engine := newControlPlane()
+	reg, engine, policies := newControlPlane()
 	persist := func() {
-		if err := s.Persist(reg, engine); err != nil {
+		if err := s.Persist(reg, engine, policies); err != nil {
 			t.Errorf("Persist failed: %v", err)
 		}
 	}
 	reg.SetOnChange(persist)
 	engine.SetOnChange(persist)
+	policies.SetOnChange(persist)
 
 	if _, err := reg.Register("cluster-a", kubeconfig, nil); err != nil {
 		t.Fatal(err)
@@ -218,5 +220,66 @@ func TestChangeHooksPersistAutomatically(t *testing.T) {
 	state, _ = s.Load()
 	if len(state.Clusters) != 0 {
 		t.Errorf("expected deregistration to be persisted, got %+v", state.Clusters)
+	}
+}
+
+func TestPoliciesSurviveARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s := NewFileStore(path)
+
+	reg, engine, policies := newControlPlane()
+	created, err := policies.Create(&policy.Policy{
+		Name:          "web-tier",
+		MatchLabels:   map[string]string{"tier": "web"},
+		ClusterCount:  2,
+		SpreadByLabel: "region",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if err := s.Persist(reg, engine, policies); err != nil {
+		t.Fatalf("Persist failed: %v", err)
+	}
+
+	state, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	reg2, engine2, policies2 := newControlPlane()
+	if problems := Restore(state, reg2, engine2, policies2); len(problems) != 0 {
+		t.Fatalf("Restore reported problems: %v", problems)
+	}
+
+	restored, err := policies2.Get("web-tier")
+	if err != nil {
+		t.Fatalf("policy not restored: %v", err)
+	}
+	if restored.ClusterCount != 2 || restored.SpreadByLabel != "region" || restored.MatchLabels["tier"] != "web" {
+		t.Errorf("policy fields not restored: %+v", restored)
+	}
+	if !restored.CreatedAt.Equal(created.CreatedAt) {
+		t.Errorf("creation time not restored: %v vs %v", restored.CreatedAt, created.CreatedAt)
+	}
+}
+
+func TestStateFilesWithoutPoliciesStillLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	// A state file as written before policy-based scheduling existed.
+	legacy := `{"version":1,"clusters":[],"deployments":[]}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := NewFileStore(path).Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	reg, engine, policies := newControlPlane()
+	if problems := Restore(state, reg, engine, policies); len(problems) != 0 {
+		t.Fatalf("Restore reported problems: %v", problems)
+	}
+	if len(policies.List()) != 0 {
+		t.Errorf("expected no policies, got %d", len(policies.List()))
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/orkestra/internal/config"
 	"github.com/orkestra/internal/health"
 	"github.com/orkestra/internal/k8s"
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	"github.com/orkestra/internal/store"
@@ -28,6 +29,9 @@ func main() {
 		switch os.Args[1] {
 		case "cluster":
 			handleClusterCommand(os.Args[2:])
+			return
+		case "policy":
+			handlePolicyCommand(os.Args[2:])
 			return
 		case "deploy":
 			handleDeployCommand(os.Args[2:])
@@ -81,6 +85,9 @@ func main() {
 	// Create propagation engine
 	engine := propagation.NewEngine(reg, clientFactory, logger)
 
+	// Create the propagation policy store
+	policies := policy.NewStore()
+
 	// Restore saved state and persist every change from here on
 	if cfg.Storage.Path != "" {
 		fileStore := store.NewFileStore(cfg.Storage.Path)
@@ -88,26 +95,30 @@ func main() {
 		if err != nil {
 			logger.Fatalf("Failed to load state: %v", err)
 		}
-		store.Restore(state, reg, engine)
+		for _, problem := range store.Restore(state, reg, engine, policies) {
+			logger.WithError(problem).Warn("Skipped a saved policy that is no longer valid")
+		}
 		logger.WithFields(logrus.Fields{
 			"path":        cfg.Storage.Path,
 			"clusters":    len(state.Clusters),
 			"deployments": len(state.Deployments),
+			"policies":    len(state.Policies),
 		}).Info("Restored control plane state")
 
 		persist := func() {
-			if err := fileStore.Persist(reg, engine); err != nil {
+			if err := fileStore.Persist(reg, engine, policies); err != nil {
 				logger.WithError(err).Error("Failed to persist state")
 			}
 		}
 		reg.SetOnChange(persist)
 		engine.SetOnChange(persist)
+		policies.SetOnChange(persist)
 	} else {
 		logger.Warn("No storage path configured; state will be lost on restart")
 	}
 
 	// Create API server
-	server := api.NewServer(cfg.Server.Port, reg, aggregator, engine, logger)
+	server := api.NewServer(cfg.Server.Port, reg, aggregator, engine, policies, logger)
 	if dir := cfg.Server.DashboardDir; dir != "" {
 		if _, err := os.Stat(filepath.Join(dir, "index.html")); err != nil {
 			logger.Warnf("Dashboard not found in %s; run 'make dashboard' to build it. Serving the API only.", dir)

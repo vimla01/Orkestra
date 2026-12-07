@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/orkestra/internal/health"
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
@@ -59,7 +60,7 @@ func setupTestServer(t *testing.T) (*Server, string) {
 	reg := registry.NewRegistry(fakeFactory)
 	agg := health.NewAggregator(reg, fakeFactory, 0, logger)
 	engine := propagation.NewEngine(reg, fakeFactory, logger)
-	srv := NewServer(0, reg, agg, engine, logger)
+	srv := NewServer(0, reg, agg, engine, policy.NewStore(), logger)
 
 	return srv, kubeconfigPath
 }

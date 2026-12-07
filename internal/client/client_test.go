@@ -10,6 +10,7 @@ import (
 
 	"github.com/orkestra/internal/api"
 	"github.com/orkestra/internal/health"
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
@@ -73,6 +74,7 @@ func newTestClient(t *testing.T) (*Client, string) {
 	srv := api.NewServer(0, reg,
 		health.NewAggregator(reg, factory, 0, logger),
 		propagation.NewEngine(reg, factory, logger),
+		policy.NewStore(),
 		logger)
 
 	ts := httptest.NewServer(srv.Handler())
@@ -164,5 +166,58 @@ func TestUnreachableServer(t *testing.T) {
 	_, err := c.ListClusters()
 	if err == nil || !strings.Contains(err.Error(), "cannot reach Orkestra server") {
 		t.Errorf("expected a helpful connection error, got %v", err)
+	}
+}
+
+func TestPolicyRoundTrip(t *testing.T) {
+	c, kubeconfig := newTestClient(t)
+
+	if _, err := c.RegisterCluster("cluster-a", kubeconfig, map[string]string{"tier": "web"}); err != nil {
+		t.Fatalf("RegisterCluster failed: %v", err)
+	}
+
+	created, err := c.CreatePolicy(&policy.Policy{
+		Name:         "web-tier",
+		MatchLabels:  map[string]string{"tier": "web"},
+		ClusterCount: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreatePolicy failed: %v", err)
+	}
+	if created.Name != "web-tier" {
+		t.Errorf("unexpected policy %+v", created)
+	}
+
+	policies, err := c.ListPolicies()
+	if err != nil {
+		t.Fatalf("ListPolicies failed: %v", err)
+	}
+	if len(policies) != 1 {
+		t.Fatalf("expected one policy, got %+v", policies)
+	}
+
+	replaced, err := c.PutPolicy(&policy.Policy{Name: "web-tier", ClusterCount: 2})
+	if err != nil {
+		t.Fatalf("PutPolicy failed: %v", err)
+	}
+	if replaced.ClusterCount != 2 {
+		t.Errorf("policy not replaced: %+v", replaced)
+	}
+
+	// The cluster has not been health-checked yet, so it is still eligible
+	// but ranked behind any probed cluster.
+	decision, err := c.PolicyPlacement("web-tier")
+	if err != nil {
+		t.Fatalf("PolicyPlacement failed: %v", err)
+	}
+	if len(decision.Clusters) != 1 || decision.Clusters[0] != "cluster-a" {
+		t.Errorf("unexpected placement %+v", decision)
+	}
+
+	if err := c.DeletePolicy("web-tier"); err != nil {
+		t.Fatalf("DeletePolicy failed: %v", err)
+	}
+	if _, err := c.GetPolicy("web-tier"); err == nil {
+		t.Error("expected an error for a deleted policy")
 	}
 }

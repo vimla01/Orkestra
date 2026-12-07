@@ -8,6 +8,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/orkestra/internal/health"
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
@@ -19,19 +20,28 @@ type Server struct {
 	registry   *registry.Registry
 	aggregator *health.Aggregator
 	engine     *propagation.Engine
+	policies   *policy.Store
 	router     *mux.Router
 	httpServer *http.Server
 	logger     *logrus.Logger
 }
 
 // NewServer creates a new API Server on the given port with the provided
-// registry, health aggregator, and propagation engine. It configures routing, middleware, and
-// HTTP server timeouts.
-func NewServer(port int, reg *registry.Registry, agg *health.Aggregator, engine *propagation.Engine, logger *logrus.Logger) *Server {
+// registry, health aggregator, propagation engine and policy store. It
+// configures routing, middleware, and HTTP server timeouts.
+func NewServer(
+	port int,
+	reg *registry.Registry,
+	agg *health.Aggregator,
+	engine *propagation.Engine,
+	policies *policy.Store,
+	logger *logrus.Logger,
+) *Server {
 	s := &Server{
 		registry:   reg,
 		aggregator: agg,
 		engine:     engine,
+		policies:   policies,
 		logger:     logger,
 	}
 

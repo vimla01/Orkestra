@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/orkestra/internal/api"
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 )
@@ -64,6 +65,62 @@ func (c *Client) ListClusters() ([]registry.ClusterInfo, error) {
 		return nil, err
 	}
 	return clusters, nil
+}
+
+// CreatePolicy stores a new propagation policy.
+func (c *Client) CreatePolicy(p *policy.Policy) (*policy.Policy, error) {
+	var created policy.Policy
+	if err := c.do(http.MethodPost, "/api/v1/policies", p, &created); err != nil {
+		return nil, err
+	}
+	return &created, nil
+}
+
+// PutPolicy creates or replaces a policy by name.
+func (c *Client) PutPolicy(p *policy.Policy) (*policy.Policy, error) {
+	var stored policy.Policy
+	if err := c.do(http.MethodPut, policyPath(p.Name), p, &stored); err != nil {
+		return nil, err
+	}
+	return &stored, nil
+}
+
+// ListPolicies returns every stored policy.
+func (c *Client) ListPolicies() ([]policy.Policy, error) {
+	var policies []policy.Policy
+	if err := c.do(http.MethodGet, "/api/v1/policies", nil, &policies); err != nil {
+		return nil, err
+	}
+	return policies, nil
+}
+
+// GetPolicy returns one policy by name.
+func (c *Client) GetPolicy(name string) (*policy.Policy, error) {
+	var p policy.Policy
+	if err := c.do(http.MethodGet, policyPath(name), nil, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// DeletePolicy removes a policy.
+func (c *Client) DeletePolicy(name string) error {
+	return c.do(http.MethodDelete, policyPath(name), nil, nil)
+}
+
+// PolicyPlacement returns the clusters a policy would choose right now,
+// without propagating anything.
+func (c *Client) PolicyPlacement(name string) (*policy.Decision, error) {
+	var decision policy.Decision
+	if err := c.do(http.MethodGet, policyPath(name)+"/placement", nil, &decision); err != nil {
+		return nil, err
+	}
+	return &decision, nil
+}
+
+// policyPath builds the API path for one policy.
+func policyPath(name string) string {
+	return "/api/v1/policies/" + url.PathEscape(name)
 }
 
 // Propagate sends a deployment manifest to be applied to the named clusters.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/orkestra/internal/health"
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
@@ -62,7 +63,7 @@ func setupDeployServer(t *testing.T) *mux.Router {
 	agg := health.NewAggregator(reg, factory, 0, logger)
 	engine := propagation.NewEngine(reg, factory, logger)
 
-	return newRouter(NewServer(0, reg, agg, engine, logger))
+	return newRouter(NewServer(0, reg, agg, engine, policy.NewStore(), logger))
 }
 
 func postDeployment(t *testing.T, router *mux.Router, body PropagateRequest) *httptest.ResponseRecorder {
