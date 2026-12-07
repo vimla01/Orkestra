@@ -1,4 +1,13 @@
-import type { Cluster, ClusterResult, DeploymentRecord, DeploymentStatus, Snapshot } from "./types";
+import type {
+  Cluster,
+  ClusterResult,
+  Decision,
+  DeploymentRecord,
+  DeploymentStatus,
+  Policy,
+  PolicyPlacement,
+  Snapshot,
+} from "./types";
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -26,16 +35,28 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 /**
- * Fetches clusters, deployments, and live per-cluster status for every
- * deployment. Status requests run in parallel; a deployment whose status
- * can't be read falls back to its record with every cluster marked errored,
- * so one failure doesn't blank the whole dashboard.
+ * Fetches clusters, policies, deployments, and live per-cluster status for
+ * every deployment. Per-item requests run in parallel; a deployment whose
+ * status can't be read falls back to its record with every cluster marked
+ * errored, and a policy whose placement can't be read keeps its error, so one
+ * failure doesn't blank the whole dashboard.
  */
 export async function fetchSnapshot(): Promise<Snapshot> {
-  const [clusters, records] = await Promise.all([
+  const [clusters, records, policies] = await Promise.all([
     request<Cluster[]>("GET", "/api/v1/clusters"),
     request<DeploymentRecord[]>("GET", "/api/v1/deployments"),
+    request<Policy[]>("GET", "/api/v1/policies"),
   ]);
+
+  const placements = await Promise.all(
+    policies.map(async (policy): Promise<PolicyPlacement> => {
+      try {
+        return { policy, decision: await fetchPlacement(policy.name) };
+      } catch (err) {
+        return { policy, decision: null, error: err instanceof Error ? err.message : String(err) };
+      }
+    }),
+  );
 
   const deployments = await Promise.all(
     records.map(async (record): Promise<DeploymentStatus> => {
@@ -60,7 +81,7 @@ export async function fetchSnapshot(): Promise<Snapshot> {
     }),
   );
 
-  return { clusters, deployments, fetchedAt: new Date() };
+  return { clusters, deployments, policies: placements, fetchedAt: new Date() };
 }
 
 function deploymentPath(namespace: string, name: string): string {
@@ -71,8 +92,34 @@ function clusterPath(name: string): string {
   return `/api/v1/clusters/${encodeURIComponent(name)}`;
 }
 
-export function registerCluster(name: string, kubeconfigPath: string): Promise<Cluster> {
-  return request<Cluster>("POST", "/api/v1/clusters", { name, kubeconfigPath });
+function policyPath(name: string): string {
+  return `/api/v1/policies/${encodeURIComponent(name)}`;
+}
+
+export function registerCluster(
+  name: string,
+  kubeconfigPath: string,
+  labels?: Record<string, string>,
+): Promise<Cluster> {
+  return request<Cluster>("POST", "/api/v1/clusters", { name, kubeconfigPath, labels });
+}
+
+/** Replaces a cluster's labels; an empty map clears them. */
+export function setClusterLabels(name: string, labels: Record<string, string>): Promise<Cluster> {
+  return request<Cluster>("PUT", `${clusterPath(name)}/labels`, { labels });
+}
+
+export function createPolicy(policy: Policy): Promise<Policy> {
+  return request<Policy>("POST", "/api/v1/policies", policy);
+}
+
+export function deletePolicy(name: string): Promise<void> {
+  return request<void>("DELETE", policyPath(name));
+}
+
+/** The clusters a policy would choose right now; nothing is propagated. */
+export function fetchPlacement(name: string): Promise<Decision> {
+  return request<Decision>("GET", `${policyPath(name)}/placement`);
 }
 
 export function deregisterCluster(name: string): Promise<void> {
@@ -87,8 +134,15 @@ export interface PropagateResponse {
   namespace: string;
   name: string;
   results: ClusterResult[];
+  policy?: string;
+  placement?: Decision;
 }
 
 export function propagate(manifest: string, clusters: string[]): Promise<PropagateResponse> {
   return request<PropagateResponse>("POST", "/api/v1/deployments", { manifest, clusters });
+}
+
+/** Propagates to whichever clusters the named policy chooses. */
+export function propagateByPolicy(manifest: string, policy: string): Promise<PropagateResponse> {
+  return request<PropagateResponse>("POST", "/api/v1/deployments", { manifest, policy });
 }

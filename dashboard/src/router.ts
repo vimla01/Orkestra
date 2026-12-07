@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export const routes = ["overview", "clusters", "deployments", "failovers"] as const;
+export const routes = ["overview", "clusters", "policies", "deployments", "failovers"] as const;
 export type Route = (typeof routes)[number];
 
 function parse(hash: string): Route {

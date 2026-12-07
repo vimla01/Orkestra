@@ -1,7 +1,7 @@
 import type { Snapshot } from "../types";
 
 export function SummaryTiles({ snapshot }: { snapshot: Snapshot }) {
-  const { clusters, deployments } = snapshot;
+  const { clusters, deployments, policies } = snapshot;
   const healthy = clusters.filter((c) => c.status === "Healthy").length;
   const unhealthy = clusters.filter((c) => c.status === "Unhealthy").length;
   const unchecked = clusters.length - healthy - unhealthy;
@@ -9,6 +9,8 @@ export function SummaryTiles({ snapshot }: { snapshot: Snapshot }) {
   const totalNodes = clusters.reduce((n, c) => n + c.nodeCount, 0);
   const readyDeployments = deployments.filter((d) => d.ready).length;
   const failovers = deployments.reduce((n, d) => n + (d.failovers?.length ?? 0), 0);
+  // A policy that currently selects nothing would fail a rollout, so surface it.
+  const unplaceable = policies.filter((p) => !p.decision || p.decision.clusters.length === 0).length;
 
   const tiles = [
     {
@@ -46,6 +48,17 @@ export function SummaryTiles({ snapshot }: { snapshot: Snapshot }) {
       value: String(failovers),
       note: failovers > 0 ? "workloads moved" : "none so far",
       tone: failovers > 0 ? "warn" : "muted",
+    },
+    {
+      label: "Policies",
+      value: String(policies.length),
+      note:
+        policies.length === 0
+          ? "none defined"
+          : unplaceable > 0
+            ? `${unplaceable} match no cluster`
+            : "all placeable",
+      tone: policies.length === 0 ? "muted" : unplaceable > 0 ? "warn" : "ok",
     },
   ] as const;
 

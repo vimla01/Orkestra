@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -267,5 +268,24 @@ func TestCloneDoesNotShareTheSelector(t *testing.T) {
 
 	if p.MatchLabels["tier"] != "web" {
 		t.Errorf("the original selector was mutated through a clone: %v", p.MatchLabels)
+	}
+}
+
+func TestDecisionSlicesAreNeverNil(t *testing.T) {
+	// Clients read decision.clusters and .candidates as arrays, so an empty
+	// decision must serialize as [] rather than null.
+	decision, err := Schedule(&Policy{Name: "web", MatchLabels: labels("tier", "web")}, nil, Options{})
+	if !errors.Is(err, ErrNoEligibleClusters) {
+		t.Fatalf("expected ErrNoEligibleClusters, got %v", err)
+	}
+
+	encoded, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	for _, want := range []string{`"clusters":[]`, `"candidates":[]`} {
+		if !strings.Contains(string(encoded), want) {
+			t.Errorf("expected %s in %s", want, encoded)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import type { Snapshot } from "../types";
 import { formatTime, timeAgo } from "../format";
+import { href } from "../router";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import { ReplicaChip } from "../components/ReplicaChip";
@@ -40,6 +41,7 @@ export function Deployments({ snapshot, now, refresh }: Props) {
                   <th aria-label="Expand" />
                   <th>Name</th>
                   <th>Namespace</th>
+                  <th>Policy</th>
                   <th>Placement</th>
                   <th>Status</th>
                   <th>Failovers</th>
@@ -59,6 +61,15 @@ export function Deployments({ snapshot, now, refresh }: Props) {
                         <td className="strong">{d.name}</td>
                         <td className="muted">{d.namespace}</td>
                         <td>
+                          {d.policy ? (
+                            <a className="link mono" href={href("policies")} onClick={(e) => e.stopPropagation()}>
+                              {d.policy}
+                            </a>
+                          ) : (
+                            <span className="muted">manual</span>
+                          )}
+                        </td>
+                        <td>
                           <div className="chips">
                             {d.statuses.map((s) => (
                               <ReplicaChip key={s.cluster} label={s.cluster} status={s} />
@@ -74,7 +85,7 @@ export function Deployments({ snapshot, now, refresh }: Props) {
                       {isOpen && (
                         <tr className="detail-row">
                           <td />
-                          <td colSpan={6}>
+                          <td colSpan={7}>
                             <div className="detail">
                               <table className="table table-inner">
                                 <thead>
@@ -106,6 +117,18 @@ export function Deployments({ snapshot, now, refresh }: Props) {
                                   ))}
                                 </tbody>
                               </table>
+                              {d.placement && (
+                                <p className="muted small">
+                                  Placed by policy <span className="mono">{d.placement.policy}</span>:{" "}
+                                  {d.placement.candidates
+                                    .filter((c) => c.selected)
+                                    .map((c) => c.cluster)
+                                    .join(", ")}{" "}
+                                  chosen of {d.placement.candidates.length} cluster
+                                  {d.placement.candidates.length === 1 ? "" : "s"} considered. Later failovers are listed
+                                  below rather than changing this.
+                                </p>
+                              )}
                               <p className="muted small">
                                 Propagated {formatTime(d.propagatedAt)}
                                 {d.failovers?.length
@@ -125,7 +148,14 @@ export function Deployments({ snapshot, now, refresh }: Props) {
         )}
       </section>
 
-      {deploying && <DeployDialog clusters={snapshot.clusters} onClose={() => setDeploying(false)} onDone={refresh} />}
+      {deploying && (
+        <DeployDialog
+          clusters={snapshot.clusters}
+          policies={snapshot.policies}
+          onClose={() => setDeploying(false)}
+          onDone={refresh}
+        />
+      )}
     </>
   );
 }

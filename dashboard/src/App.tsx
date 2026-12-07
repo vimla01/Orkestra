@@ -5,9 +5,10 @@ import { timeAgo } from "./format";
 import { href, useRoute, type Route } from "./router";
 import { StatusBadge } from "./components/StatusBadge";
 import { Toasts, useToasts } from "./components/Toasts";
-import { ClusterIcon, DeploymentIcon, FailoverIcon, OverviewIcon, RefreshIcon } from "./components/Icons";
+import { ClusterIcon, DeploymentIcon, FailoverIcon, OverviewIcon, PolicyIcon, RefreshIcon } from "./components/Icons";
 import { Overview } from "./pages/Overview";
 import { Clusters } from "./pages/Clusters";
+import { Policies } from "./pages/Policies";
 import { Deployments } from "./pages/Deployments";
 import { Failovers } from "./pages/Failovers";
 
@@ -16,6 +17,7 @@ const POLL_INTERVAL_MS = 3000;
 const nav: { route: Route; label: string; icon: ComponentType<{ size?: number }> }[] = [
   { route: "overview", label: "Overview", icon: OverviewIcon },
   { route: "clusters", label: "Clusters", icon: ClusterIcon },
+  { route: "policies", label: "Policies", icon: PolicyIcon },
   { route: "deployments", label: "Deployments", icon: DeploymentIcon },
   { route: "failovers", label: "Failovers", icon: FailoverIcon },
 ];
@@ -39,6 +41,7 @@ export function App() {
   const counts: Partial<Record<Route, number>> = data
     ? {
         clusters: data.clusters.length,
+        policies: data.policies.length,
         deployments: data.deployments.length,
         failovers: data.deployments.reduce((n, d) => n + (d.failovers?.length ?? 0), 0),
       }
@@ -101,6 +104,7 @@ export function App() {
 
           {data && route === "overview" && <Overview snapshot={data} now={now} />}
           {data && route === "clusters" && <Clusters snapshot={data} now={now} refresh={refresh} notify={push} />}
+          {data && route === "policies" && <Policies snapshot={data} refresh={refresh} notify={push} />}
           {data && route === "deployments" && <Deployments snapshot={data} now={now} refresh={refresh} />}
           {data && route === "failovers" && <Failovers snapshot={data} now={now} />}
         </main>

@@ -25,3 +25,16 @@ export function formatTime(iso: string | undefined): string {
     second: "2-digit",
   });
 }
+
+/** Millicores as cores: 3500 -> "3.5". */
+export function formatCPU(milli: number | undefined): string {
+  if (!milli) return "—";
+  return `${(milli / 1000).toFixed(milli % 1000 === 0 ? 0 : 1)}`;
+}
+
+/** Bytes as GiB: 8589934592 -> "8 Gi". */
+export function formatMemory(bytes: number | undefined): string {
+  if (!bytes) return "—";
+  const gib = bytes / 1024 ** 3;
+  return `${gib.toFixed(gib < 10 ? 1 : 0)} Gi`;
+}

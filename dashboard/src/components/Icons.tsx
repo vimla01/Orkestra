@@ -55,6 +55,13 @@ export const FailoverIcon = (p: IconProps) => (
   </Icon>
 );
 
+export const PolicyIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 3l7 3v6c0 4-3 6.5-7 9-4-2.5-7-5-7-9V6l7-3Z" />
+    <path d="m9 12 2 2 4-4" />
+  </Icon>
+);
+
 export const PlusIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 5v14M5 12h14" />
@@ -79,6 +86,13 @@ export const TrashIcon = (p: IconProps) => (
 export const CloseIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M6 6l12 12M18 6 6 18" />
+  </Icon>
+);
+
+export const TagIcon = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M3 12V5a2 2 0 0 1 2-2h7l9 9-9 9-9-9Z" />
+    <path d="M7.5 7.5h.01" />
   </Icon>
 );
 

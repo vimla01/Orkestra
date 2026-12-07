@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { registerCluster } from "../api";
+import { parseLabels } from "../labels";
 import { Modal } from "./Modal";
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
 export function RegisterClusterDialog({ onClose, onDone }: Props) {
   const [name, setName] = useState("");
   const [kubeconfig, setKubeconfig] = useState("");
+  const [labels, setLabels] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,7 +20,7 @@ export function RegisterClusterDialog({ onClose, onDone }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const cluster = await registerCluster(name.trim(), kubeconfig.trim());
+      const cluster = await registerCluster(name.trim(), kubeconfig.trim(), parseLabels(labels));
       onDone(`Cluster ${cluster.name} registered`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -55,6 +57,18 @@ export function RegisterClusterDialog({ onClose, onDone }: Props) {
             placeholder="/home/me/.kube/config"
           />
           <span className="field-hint">An absolute path on the machine running the control plane. Orkestra connects to the cluster to verify it.</span>
+        </label>
+        <label className="field">
+          <span className="field-label">
+            Labels <span className="muted">(optional)</span>
+          </span>
+          <input
+            className="mono"
+            value={labels}
+            onChange={(e) => setLabels(e.target.value)}
+            placeholder="tier=web, region=eu-west"
+          />
+          <span className="field-hint">key=value pairs, comma separated. Policies choose clusters by these labels.</span>
         </label>
         {error && <div className="form-error">{error}</div>}
       </form>

@@ -1,11 +1,13 @@
 import { useState } from "react";
 import type { Snapshot } from "../types";
-import { timeAgo, formatTime } from "../format";
+import { timeAgo, formatTime, formatCPU, formatMemory } from "../format";
 import { checkClusterHealth, deregisterCluster } from "../api";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge, healthTone } from "../components/StatusBadge";
-import { PlusIcon, RefreshIcon, TrashIcon } from "../components/Icons";
+import { PlusIcon, RefreshIcon, TagIcon, TrashIcon } from "../components/Icons";
 import { RegisterClusterDialog } from "../components/RegisterClusterDialog";
+import { ClusterLabelsDialog } from "../components/ClusterLabelsDialog";
+import { LabelChips } from "../components/LabelChips";
 import { Modal } from "../components/Modal";
 
 interface Props {
@@ -17,11 +19,16 @@ interface Props {
 
 export function Clusters({ snapshot, now, refresh, notify }: Props) {
   const [registering, setRegistering] = useState(false);
+  const [labelling, setLabelling] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const workloadCount = (cluster: string) =>
     snapshot.deployments.filter((d) => d.clusters.includes(cluster)).length;
+
+  /** Policies that would place on a cluster right now. */
+  const policiesChoosing = (cluster: string) =>
+    snapshot.policies.filter((p) => p.decision?.clusters.includes(cluster)).map((p) => p.policy.name);
 
   const runCheck = async (name: string) => {
     setBusy(name);
@@ -48,6 +55,10 @@ export function Clusters({ snapshot, now, refresh, notify }: Props) {
     }
   };
 
+  // Resolved from the live snapshot, so a cluster that disappears while the
+  // dialog is open simply closes it rather than rendering a stale form.
+  const labelTarget = snapshot.clusters.find((c) => c.name === labelling);
+
   return (
     <>
       <PageHeader
@@ -71,6 +82,8 @@ export function Clusters({ snapshot, now, refresh, notify }: Props) {
                   <th>Name</th>
                   <th>Status</th>
                   <th>Nodes</th>
+                  <th>Capacity</th>
+                  <th>Labels</th>
                   <th>Workloads</th>
                   <th>Endpoint</th>
                   <th>Last check</th>
@@ -101,6 +114,15 @@ export function Clusters({ snapshot, now, refresh, notify }: Props) {
                         </span>
                       </div>
                     </td>
+                    <td className="nowrap muted small">
+                      {formatCPU(c.allocatableCpuMilli)} CPU · {formatMemory(c.allocatableMemoryBytes)}
+                    </td>
+                    <td>
+                      <LabelChips labels={c.labels} empty="none" />
+                      {policiesChoosing(c.name).length > 0 && (
+                        <div className="muted small">chosen by {policiesChoosing(c.name).join(", ")}</div>
+                      )}
+                    </td>
                     <td>{workloadCount(c.name)}</td>
                     <td className="mono muted">{c.endpoint}</td>
                     <td className="muted">{timeAgo(c.lastHealthCheck, now)}</td>
@@ -109,6 +131,9 @@ export function Clusters({ snapshot, now, refresh, notify }: Props) {
                       <div className="row-actions">
                         <button className="btn btn-sm" onClick={() => runCheck(c.name)} disabled={busy === c.name}>
                           <RefreshIcon size={14} className={busy === c.name ? "spin" : ""} /> Check
+                        </button>
+                        <button className="btn btn-sm" onClick={() => setLabelling(c.name)}>
+                          <TagIcon size={14} /> Labels
                         </button>
                         <button className="icon-btn icon-btn-danger" onClick={() => setRemoving(c.name)} aria-label={`Remove ${c.name}`}>
                           <TrashIcon size={16} />
@@ -128,6 +153,18 @@ export function Clusters({ snapshot, now, refresh, notify }: Props) {
           onClose={() => setRegistering(false)}
           onDone={(message) => {
             setRegistering(false);
+            notify("ok", message);
+            refresh();
+          }}
+        />
+      )}
+
+      {labelTarget && (
+        <ClusterLabelsDialog
+          cluster={labelTarget}
+          onClose={() => setLabelling(null)}
+          onDone={(message) => {
+            setLabelling(null);
             notify("ok", message);
             refresh();
           }}

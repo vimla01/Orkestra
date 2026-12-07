@@ -91,7 +91,14 @@ func Schedule(p *Policy, clusters []*registry.ClusterInfo, opts Options) (*Decis
 		excluded[name] = true
 	}
 
-	decision := &Decision{Policy: p.Name, ScheduledAt: time.Now()}
+	// Both slices start empty rather than nil so the JSON always carries
+	// arrays: a client can read decision.clusters.length without a guard.
+	decision := &Decision{
+		Policy:      p.Name,
+		Clusters:    []string{},
+		Candidates:  []Candidate{},
+		ScheduledAt: time.Now(),
+	}
 
 	// Filter: keep the clusters that could take the workload, and record
 	// why each of the others was passed over.

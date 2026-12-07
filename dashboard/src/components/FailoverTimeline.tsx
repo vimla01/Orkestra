@@ -26,7 +26,15 @@ export function FailoverTimeline({ deployments, now }: { deployments: Deployment
               <span className="mono">{e.deployment}</span> moved{" "}
               <span className="mono text-bad">{e.from}</span> → <span className="mono text-ok">{e.to}</span>
             </div>
-            <div className="subtle small">{e.reason}</div>
+            <div className="subtle small">
+              {e.reason}
+              {e.policy && (
+                <>
+                  {" · rescheduled by policy "}
+                  <span className="mono">{e.policy}</span>
+                </>
+              )}
+            </div>
             {e.cleanupError && (
               <div className="small text-warn">Old copy may still be running on {e.from}: cleanup failed</div>
             )}
