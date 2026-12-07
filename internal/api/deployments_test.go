@@ -56,7 +56,7 @@ func setupDeployServer(t *testing.T) *mux.Router {
 	logger.SetOutput(io.Discard)
 
 	reg := registry.NewRegistry(factory)
-	if _, err := reg.Register("cluster-a", kubeconfigPath); err != nil {
+	if _, err := reg.Register("cluster-a", kubeconfigPath, nil); err != nil {
 		t.Fatalf("failed to register cluster: %v", err)
 	}
 	agg := health.NewAggregator(reg, factory, 0, logger)

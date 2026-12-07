@@ -262,3 +262,89 @@ func TestHandleDeregisterCluster(t *testing.T) {
 		t.Errorf("expected status 404 after delete, got %d", rec.Code)
 	}
 }
+
+func TestHandleRegisterClusterWithLabels(t *testing.T) {
+	srv, kubeconfigPath := setupTestServer(t)
+	router := newRouter(srv)
+
+	body, _ := json.Marshal(RegisterClusterRequest{
+		Name:           "labelled",
+		KubeconfigPath: kubeconfigPath,
+		Labels:         map[string]string{"region": "eu-west"},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/clusters", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected status 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var cluster registry.ClusterInfo
+	if err := json.NewDecoder(rec.Body).Decode(&cluster); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if cluster.Labels["region"] != "eu-west" {
+		t.Errorf("expected the labels in the response, got %v", cluster.Labels)
+	}
+}
+
+func TestHandleRegisterClusterRejectsInvalidLabels(t *testing.T) {
+	srv, kubeconfigPath := setupTestServer(t)
+	router := newRouter(srv)
+
+	body, _ := json.Marshal(RegisterClusterRequest{
+		Name:           "bad-labels",
+		KubeconfigPath: kubeconfigPath,
+		Labels:         map[string]string{"bad key": "v"},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/clusters", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected status 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleSetClusterLabels(t *testing.T) {
+	srv, kubeconfigPath := setupTestServer(t)
+	router := newRouter(srv)
+
+	if _, err := srv.registry.Register("relabel", kubeconfigPath, map[string]string{"region": "eu-west"}); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	body, _ := json.Marshal(SetClusterLabelsRequest{Labels: map[string]string{"tier": "gold"}})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/clusters/relabel/labels", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var cluster registry.ClusterInfo
+	if err := json.NewDecoder(rec.Body).Decode(&cluster); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if _, stale := cluster.Labels["region"]; stale || cluster.Labels["tier"] != "gold" {
+		t.Errorf("expected labels to be replaced, got %v", cluster.Labels)
+	}
+}
+
+func TestHandleSetClusterLabelsUnknownCluster(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	router := newRouter(srv)
+
+	body, _ := json.Marshal(SetClusterLabelsRequest{Labels: map[string]string{"tier": "gold"}})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/clusters/missing/labels", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected status 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

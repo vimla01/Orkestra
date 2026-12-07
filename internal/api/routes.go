@@ -12,6 +12,7 @@ func registerRoutes(s *Server, r *mux.Router) {
 	r.HandleFunc("/api/v1/clusters", s.handleListClusters).Methods("GET")
 	r.HandleFunc("/api/v1/clusters/{name}", s.handleGetCluster).Methods("GET")
 	r.HandleFunc("/api/v1/clusters/{name}", s.handleDeregisterCluster).Methods("DELETE")
+	r.HandleFunc("/api/v1/clusters/{name}/labels", s.handleSetClusterLabels).Methods("PUT")
 
 	// On-demand health check endpoint.
 	r.HandleFunc("/api/v1/clusters/{name}/healthcheck", s.handleTriggerHealthCheck).Methods("POST")

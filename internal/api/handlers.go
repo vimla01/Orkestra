@@ -17,8 +17,14 @@ const healthCheckTimeout = 10 * time.Second
 
 // RegisterClusterRequest is the JSON body for cluster registration.
 type RegisterClusterRequest struct {
-	Name           string `json:"name"`
-	KubeconfigPath string `json:"kubeconfigPath"`
+	Name           string            `json:"name"`
+	KubeconfigPath string            `json:"kubeconfigPath"`
+	Labels         map[string]string `json:"labels,omitempty"`
+}
+
+// SetClusterLabelsRequest is the JSON body for replacing a cluster's labels.
+type SetClusterLabelsRequest struct {
+	Labels map[string]string `json:"labels"`
 }
 
 // handleHealth returns the control plane liveness status.
@@ -43,13 +49,16 @@ func (s *Server) handleRegisterCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cluster, err := s.registry.Register(req.Name, req.KubeconfigPath)
+	cluster, err := s.registry.Register(req.Name, req.KubeconfigPath, req.Labels)
 	if err != nil {
-		if errors.Is(err, registry.ErrClusterExists) {
+		switch {
+		case errors.Is(err, registry.ErrClusterExists):
 			respondError(w, http.StatusConflict, "cluster already registered: "+req.Name)
-			return
+		case errors.Is(err, registry.ErrInvalidLabels):
+			respondError(w, http.StatusBadRequest, err.Error())
+		default:
+			respondError(w, http.StatusInternalServerError, err.Error())
 		}
-		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -87,6 +96,31 @@ func (s *Server) handleDeregisterCluster(w http.ResponseWriter, r *http.Request)
 
 	s.logger.WithField("cluster", name).Info("Cluster deregistered successfully")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSetClusterLabels replaces a cluster's labels, which is how the
+// clusters a policy selects are changed after registration.
+func (s *Server) handleSetClusterLabels(w http.ResponseWriter, r *http.Request) {
+	name := mux.Vars(r)["name"]
+
+	var req SetClusterLabelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	cluster, err := s.registry.SetLabels(name, req.Labels)
+	if err != nil {
+		if errors.Is(err, registry.ErrInvalidLabels) {
+			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+		return
+	}
+
+	s.logger.WithField("cluster", name).Info("Cluster labels updated")
+	respondJSON(w, http.StatusOK, cluster)
 }
 
 // handleTriggerHealthCheck triggers an on-demand health check for a cluster.

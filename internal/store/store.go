@@ -29,10 +29,11 @@ type State struct {
 // ClusterState is a registered cluster as saved to disk. Health fields are
 // deliberately left out: they are stale after a restart and re-checked.
 type ClusterState struct {
-	Name           string    `json:"name"`
-	KubeconfigPath string    `json:"kubeconfigPath"`
-	Endpoint       string    `json:"endpoint"`
-	RegisteredAt   time.Time `json:"registeredAt"`
+	Name           string            `json:"name"`
+	KubeconfigPath string            `json:"kubeconfigPath"`
+	Endpoint       string            `json:"endpoint"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	RegisteredAt   time.Time         `json:"registeredAt"`
 }
 
 // DeploymentState is a propagation record as saved to disk, including the
@@ -143,6 +144,7 @@ func Snapshot(reg *registry.Registry, engine *propagation.Engine) *State {
 			Name:           c.Name,
 			KubeconfigPath: c.KubeconfigPath,
 			Endpoint:       c.Endpoint,
+			Labels:         c.Labels,
 			RegisteredAt:   c.RegisteredAt,
 		})
 	}
@@ -170,6 +172,7 @@ func Restore(state *State, reg *registry.Registry, engine *propagation.Engine) {
 			Name:           c.Name,
 			KubeconfigPath: c.KubeconfigPath,
 			Endpoint:       c.Endpoint,
+			Labels:         c.Labels,
 			RegisteredAt:   c.RegisteredAt,
 		})
 	}

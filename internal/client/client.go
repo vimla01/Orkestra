@@ -38,10 +38,20 @@ func New(baseURL string) *Client {
 
 // RegisterCluster registers a cluster with the control plane. The kubeconfig
 // path is read by the server, so it must be valid on the server's filesystem.
-func (c *Client) RegisterCluster(name, kubeconfigPath string) (*registry.ClusterInfo, error) {
+func (c *Client) RegisterCluster(name, kubeconfigPath string, labels map[string]string) (*registry.ClusterInfo, error) {
 	var cluster registry.ClusterInfo
-	body := api.RegisterClusterRequest{Name: name, KubeconfigPath: kubeconfigPath}
+	body := api.RegisterClusterRequest{Name: name, KubeconfigPath: kubeconfigPath, Labels: labels}
 	if err := c.do(http.MethodPost, "/api/v1/clusters", body, &cluster); err != nil {
+		return nil, err
+	}
+	return &cluster, nil
+}
+
+// SetClusterLabels replaces a registered cluster's labels.
+func (c *Client) SetClusterLabels(name string, labels map[string]string) (*registry.ClusterInfo, error) {
+	var cluster registry.ClusterInfo
+	path := "/api/v1/clusters/" + url.PathEscape(name) + "/labels"
+	if err := c.do(http.MethodPut, path, api.SetClusterLabelsRequest{Labels: labels}, &cluster); err != nil {
 		return nil, err
 	}
 	return &cluster, nil

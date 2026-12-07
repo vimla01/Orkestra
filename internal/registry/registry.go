@@ -5,16 +5,22 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/orkestra/internal/k8s"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 )
 
 // ErrClusterExists is returned by Register when a cluster with the given
 // name is already present in the registry.
 var ErrClusterExists = errors.New("cluster already registered")
+
+// ErrInvalidLabels is returned when cluster labels are not valid Kubernetes
+// label keys and values.
+var ErrInvalidLabels = errors.New("invalid cluster labels")
 
 // Registry is a thread-safe in-memory store of registered Kubernetes clusters.
 type Registry struct {
@@ -37,9 +43,10 @@ func NewRegistry(clientFactory func(string) (kubernetes.Interface, error)) *Regi
 	}
 }
 
-// SetOnChange sets a callback invoked after every registration or
-// deregistration, e.g. to persist the registry. Health updates do not
-// trigger it. It must be called before the registry is used concurrently.
+// SetOnChange sets a callback invoked after every registration,
+// deregistration or label change, e.g. to persist the registry. Health
+// updates do not trigger it. It must be called before the registry is used
+// concurrently.
 func (r *Registry) SetOnChange(fn func()) {
 	r.onChange = fn
 }
@@ -50,6 +57,25 @@ func (r *Registry) notifyChange() {
 	if r.onChange != nil {
 		r.onChange()
 	}
+}
+
+// ValidateLabels checks that every label is a valid Kubernetes label key and
+// value, so a policy's selector can rely on well-formed labels.
+func ValidateLabels(labels map[string]string) error {
+	var problems []string
+	for k, v := range labels {
+		for _, msg := range validation.IsQualifiedName(k) {
+			problems = append(problems, fmt.Sprintf("key %q: %s", k, msg))
+		}
+		for _, msg := range validation.IsValidLabelValue(v) {
+			problems = append(problems, fmt.Sprintf("value of %q: %s", k, msg))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return fmt.Errorf("%w: %s", ErrInvalidLabels, strings.Join(problems, "; "))
 }
 
 // Restore loads previously registered clusters without contacting them, so
@@ -67,6 +93,7 @@ func (r *Registry) Restore(clusters []*ClusterInfo) {
 		r.clusters[c.Name] = &ClusterInfo{
 			Name:           c.Name,
 			KubeconfigPath: c.KubeconfigPath,
+			Labels:         CopyLabels(c.Labels),
 			Status:         StatusUnknown,
 			RegisteredAt:   c.RegisteredAt,
 			Endpoint:       c.Endpoint,
@@ -76,10 +103,16 @@ func (r *Registry) Restore(clusters []*ClusterInfo) {
 
 // Register adds a new cluster to the registry.
 //
-// It validates that the kubeconfig file exists, uses the client factory to
-// verify basic connectivity (ServerVersion), and extracts the API server
-// endpoint from the kubeconfig. The initial status is set to "Unknown".
-func (r *Registry) Register(name, kubeconfigPath string) (*ClusterInfo, error) {
+// It validates the labels, validates that the kubeconfig file exists, uses
+// the client factory to verify basic connectivity (ServerVersion), and
+// extracts the API server endpoint from the kubeconfig. The initial status is
+// set to "Unknown". Labels are optional and describe the cluster for
+// policy-based placement.
+func (r *Registry) Register(name, kubeconfigPath string, labels map[string]string) (*ClusterInfo, error) {
+	if err := ValidateLabels(labels); err != nil {
+		return nil, err
+	}
+
 	// Check for duplicate registration up front, without holding the lock
 	// across the network calls below.
 	r.mu.RLock()
@@ -112,6 +145,7 @@ func (r *Registry) Register(name, kubeconfigPath string) (*ClusterInfo, error) {
 	info := &ClusterInfo{
 		Name:           name,
 		KubeconfigPath: kubeconfigPath,
+		Labels:         CopyLabels(labels),
 		Status:         StatusUnknown,
 		RegisteredAt:   time.Now(),
 		Endpoint:       endpoint,
@@ -123,11 +157,11 @@ func (r *Registry) Register(name, kubeconfigPath string) (*ClusterInfo, error) {
 		return nil, fmt.Errorf("cluster %q: %w", name, ErrClusterExists)
 	}
 	r.clusters[name] = info
-	infoCopy := *info
+	infoCopy := info.Clone()
 	r.mu.Unlock()
 
 	r.notifyChange()
-	return &infoCopy, nil
+	return infoCopy, nil
 }
 
 // Deregister removes a cluster from the registry.
@@ -145,6 +179,27 @@ func (r *Registry) Deregister(name string) error {
 	return nil
 }
 
+// SetLabels replaces a registered cluster's labels, so placement can be
+// changed without re-registering the cluster. Passing no labels clears them.
+func (r *Registry) SetLabels(name string, labels map[string]string) (*ClusterInfo, error) {
+	if err := ValidateLabels(labels); err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	info, exists := r.clusters[name]
+	if !exists {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("cluster %q not found", name)
+	}
+	info.Labels = CopyLabels(labels)
+	infoCopy := info.Clone()
+	r.mu.Unlock()
+
+	r.notifyChange()
+	return infoCopy, nil
+}
+
 // Get returns the ClusterInfo for the named cluster.
 // Returns an error if the cluster is not found.
 func (r *Registry) Get(name string) (*ClusterInfo, error) {
@@ -155,8 +210,7 @@ func (r *Registry) Get(name string) (*ClusterInfo, error) {
 	if !exists {
 		return nil, fmt.Errorf("cluster %q not found", name)
 	}
-	infoCopy := *info
-	return &infoCopy, nil
+	return info.Clone(), nil
 }
 
 // List returns a snapshot copy of all registered clusters, sorted by name.
@@ -166,17 +220,16 @@ func (r *Registry) List() []*ClusterInfo {
 
 	result := make([]*ClusterInfo, 0, len(r.clusters))
 	for _, info := range r.clusters {
-		infoCopy := *info
-		result = append(result, &infoCopy)
+		result = append(result, info.Clone())
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result
 }
 
-// UpdateHealth updates the health status and node counts for a registered
-// cluster. The LastHealthCheck timestamp is set to the current time, and
-// UnhealthySince records when the cluster entered the Unhealthy state.
-func (r *Registry) UpdateHealth(name string, status string, nodeCount, readyNodes int) error {
+// UpdateHealth records a health-check result for a registered cluster. The
+// LastHealthCheck timestamp is set to the current time, and UnhealthySince
+// records when the cluster entered the Unhealthy state.
+func (r *Registry) UpdateHealth(name string, h Health) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -186,15 +239,17 @@ func (r *Registry) UpdateHealth(name string, status string, nodeCount, readyNode
 	}
 
 	switch {
-	case status != StatusUnhealthy:
+	case h.Status != StatusUnhealthy:
 		info.UnhealthySince = time.Time{}
 	case info.Status != StatusUnhealthy:
 		info.UnhealthySince = time.Now()
 	}
 
-	info.Status = status
-	info.NodeCount = nodeCount
-	info.ReadyNodes = readyNodes
+	info.Status = h.Status
+	info.NodeCount = h.NodeCount
+	info.ReadyNodes = h.ReadyNodes
+	info.AllocatableCPUMilli = h.AllocatableCPUMilli
+	info.AllocatableMemoryBytes = h.AllocatableMemoryBytes
 	info.LastHealthCheck = time.Now()
 	return nil
 }

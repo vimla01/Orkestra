@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -47,6 +48,45 @@ func formatTime(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04:05")
 }
 
+// parseLabels turns a "k=v,k2=v2" flag value into a label map. An empty
+// value yields no labels, which clears them on `cluster label`.
+func parseLabels(value string) (map[string]string, error) {
+	labels := map[string]string{}
+	for _, pair := range strings.Split(value, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(pair, "=")
+		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
+		if !ok || key == "" {
+			return nil, fmt.Errorf("label %q must be in key=value form", pair)
+		}
+		if _, dup := labels[key]; dup {
+			return nil, fmt.Errorf("label key %q given more than once", key)
+		}
+		labels[key] = val
+	}
+	if len(labels) == 0 {
+		return nil, nil
+	}
+	return labels, nil
+}
+
+// formatLabels renders labels for table output, sorted so the column is
+// stable between runs.
+func formatLabels(labels map[string]string) string {
+	if len(labels) == 0 {
+		return "-"
+	}
+	pairs := make([]string, 0, len(labels))
+	for k, v := range labels {
+		pairs = append(pairs, k+"="+v)
+	}
+	sort.Strings(pairs)
+	return strings.Join(pairs, ",")
+}
+
 func handleClusterCommand(args []string) {
 	if len(args) == 0 {
 		printClusterUsage()
@@ -58,12 +98,18 @@ func handleClusterCommand(args []string) {
 		fs, server := newFlagSet("cluster register")
 		name := fs.String("name", "", "Cluster name (required)")
 		kubeconfig := fs.String("kubeconfig", "", "Path to kubeconfig (required)")
+		labelFlag := fs.String("labels", "", "Comma-separated key=value cluster labels, used by policies")
 		fs.Parse(args[1:])
 
 		if *name == "" || *kubeconfig == "" {
 			fmt.Fprintln(os.Stderr, "Error: --name and --kubeconfig are required")
 			fs.Usage()
 			os.Exit(1)
+		}
+
+		labels, err := parseLabels(*labelFlag)
+		if err != nil {
+			fail("invalid --labels: %v", err)
 		}
 
 		// The server opens the kubeconfig itself, so send an absolute path
@@ -73,11 +119,43 @@ func handleClusterCommand(args []string) {
 			fail("invalid kubeconfig path: %v", err)
 		}
 
-		cluster, err := client.New(*server).RegisterCluster(*name, path)
+		cluster, err := client.New(*server).RegisterCluster(*name, path, labels)
 		if err != nil {
 			fail("registering cluster: %v", err)
 		}
 		fmt.Printf("✅ Cluster '%s' registered successfully (endpoint: %s)\n", cluster.Name, cluster.Endpoint)
+		if len(cluster.Labels) > 0 {
+			fmt.Printf("   labels: %s\n", formatLabels(cluster.Labels))
+		}
+
+	case "label":
+		fs, server := newFlagSet("cluster label")
+		labelFlag := fs.String("labels", "", "Comma-separated key=value labels; empty clears all labels")
+		var name string
+		rest := args[1:]
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			name, rest = rest[0], rest[1:]
+		}
+		fs.Parse(rest)
+		if name == "" {
+			name = fs.Arg(0)
+		}
+		if name == "" {
+			fmt.Fprintln(os.Stderr, "Error: cluster name is required")
+			fmt.Fprintln(os.Stderr, "Usage: orkestra cluster label <name> --labels key=value[,key=value]")
+			os.Exit(1)
+		}
+
+		labels, err := parseLabels(*labelFlag)
+		if err != nil {
+			fail("invalid --labels: %v", err)
+		}
+
+		cluster, err := client.New(*server).SetClusterLabels(name, labels)
+		if err != nil {
+			fail("setting cluster labels: %v", err)
+		}
+		fmt.Printf("✅ Cluster '%s' labels: %s\n", cluster.Name, formatLabels(cluster.Labels))
 
 	case "list":
 		fs, server := newFlagSet("cluster list")
@@ -93,10 +171,10 @@ func handleClusterCommand(args []string) {
 		}
 
 		tw := newTable()
-		fmt.Fprintln(tw, "NAME\tSTATUS\tNODES\tENDPOINT\tLAST CHECK")
+		fmt.Fprintln(tw, "NAME\tSTATUS\tNODES\tLABELS\tENDPOINT\tLAST CHECK")
 		for _, c := range clusters {
-			fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%s\t%s\n",
-				c.Name, c.Status, c.ReadyNodes, c.NodeCount, c.Endpoint, formatTime(c.LastHealthCheck))
+			fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%s\t%s\t%s\n",
+				c.Name, c.Status, c.ReadyNodes, c.NodeCount, formatLabels(c.Labels), c.Endpoint, formatTime(c.LastHealthCheck))
 		}
 		tw.Flush()
 
@@ -112,7 +190,8 @@ func printClusterUsage() {
 
 Subcommands:
   register    Register a Kubernetes cluster
-  list        List registered clusters and their health`)
+  list        List registered clusters and their health
+  label       Replace a cluster's labels`)
 }
 
 func handleDeployCommand(args []string) {
@@ -268,6 +347,7 @@ Commands:
   serve                    Start the control plane server (default)
   cluster register         Register a Kubernetes cluster
   cluster list             List registered clusters and their health
+  cluster label <name>     Replace a cluster's labels
   deploy                   Propagate a deployment to member clusters
   deployment list          List propagated deployments
   deployment status <name> Show live rollout status on each cluster
@@ -282,6 +362,10 @@ Client Options (all commands except serve):
 Cluster Register Options:
   --name <name>            Cluster name (required)
   --kubeconfig <path>      Path to kubeconfig (required)
+  --labels <list>          Comma-separated key=value labels (optional)
+
+Cluster Label Options:
+  --labels <list>          Comma-separated key=value labels; empty clears them
 
 Deploy Options:
   --file <path>            Deployment manifest file (required)

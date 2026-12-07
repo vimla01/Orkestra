@@ -86,7 +86,7 @@ func newTestEnv(t *testing.T, clusterNames ...string) *testEnv {
 		client := fake.NewSimpleClientset()
 		byPath[path] = client
 		env.clients[name] = client
-		if _, err := env.registry.Register(name, path); err != nil {
+		if _, err := env.registry.Register(name, path, nil); err != nil {
 			t.Fatalf("failed to register %s: %v", name, err)
 		}
 	}

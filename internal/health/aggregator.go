@@ -93,7 +93,7 @@ func (a *Aggregator) checkCluster(ctx context.Context, cluster *registry.Cluster
 	clientset, err := a.clientFactory(cluster.KubeconfigPath)
 	if err != nil {
 		logger.WithError(err).Error("Failed to create client for cluster")
-		if updateErr := a.registry.UpdateHealth(cluster.Name, registry.StatusUnhealthy, 0, 0); updateErr != nil {
+		if updateErr := a.registry.UpdateHealth(cluster.Name, registry.Unreachable()); updateErr != nil {
 			logger.WithError(updateErr).Error("Failed to update health status")
 		}
 		return
@@ -102,43 +102,55 @@ func (a *Aggregator) checkCluster(ctx context.Context, cluster *registry.Cluster
 	nodeList, err := clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		logger.WithError(err).Error("Failed to list nodes for cluster")
-		if updateErr := a.registry.UpdateHealth(cluster.Name, registry.StatusUnhealthy, 0, 0); updateErr != nil {
+		if updateErr := a.registry.UpdateHealth(cluster.Name, registry.Unreachable()); updateErr != nil {
 			logger.WithError(updateErr).Error("Failed to update health status")
 		}
 		return
 	}
 
-	totalNodes := len(nodeList.Items)
-	readyNodes := countReadyNodes(nodeList.Items)
+	health := summarize(nodeList.Items)
 
-	status := registry.StatusHealthy
-	if readyNodes == 0 {
-		status = registry.StatusUnhealthy
-	}
-
-	if err := a.registry.UpdateHealth(cluster.Name, status, totalNodes, readyNodes); err != nil {
+	if err := a.registry.UpdateHealth(cluster.Name, health); err != nil {
 		logger.WithError(err).Error("Failed to update health status")
 		return
 	}
 
 	logger.WithFields(logrus.Fields{
-		"totalNodes": totalNodes,
-		"readyNodes": readyNodes,
-		"status":     status,
+		"totalNodes":     health.NodeCount,
+		"readyNodes":     health.ReadyNodes,
+		"allocatableCPU": health.AllocatableCPUMilli,
+		"allocatableMem": health.AllocatableMemoryBytes,
+		"status":         health.Status,
 	}).Debug("Health check completed")
 }
 
-// countReadyNodes counts the number of nodes that have the Ready condition
-// set to True.
-func countReadyNodes(nodes []corev1.Node) int {
-	ready := 0
+// summarize turns a cluster's node list into a health result. A cluster with
+// no Ready node is Unhealthy, and only Ready nodes contribute capacity,
+// since pods cannot be scheduled onto the others.
+func summarize(nodes []corev1.Node) registry.Health {
+	h := registry.Health{Status: registry.StatusHealthy, NodeCount: len(nodes)}
+
 	for _, node := range nodes {
-		for _, condition := range node.Status.Conditions {
-			if condition.Type == corev1.NodeReady && condition.Status == corev1.ConditionTrue {
-				ready++
-				break
-			}
+		if !isNodeReady(node) {
+			continue
+		}
+		h.ReadyNodes++
+		h.AllocatableCPUMilli += node.Status.Allocatable.Cpu().MilliValue()
+		h.AllocatableMemoryBytes += node.Status.Allocatable.Memory().Value()
+	}
+
+	if h.ReadyNodes == 0 {
+		h.Status = registry.StatusUnhealthy
+	}
+	return h
+}
+
+// isNodeReady reports whether a node has the Ready condition set to True.
+func isNodeReady(node corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady && condition.Status == corev1.ConditionTrue {
+			return true
 		}
 	}
-	return ready
+	return false
 }

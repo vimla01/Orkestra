@@ -15,7 +15,7 @@ import (
 // setHealth records a health check result for a cluster in the registry.
 func setHealth(t *testing.T, env *testEnv, cluster, status string, readyNodes int) {
 	t.Helper()
-	if err := env.registry.UpdateHealth(cluster, status, readyNodes, readyNodes); err != nil {
+	if err := env.registry.UpdateHealth(cluster, registry.Health{Status: status, NodeCount: readyNodes, ReadyNodes: readyNodes}); err != nil {
 		t.Fatalf("UpdateHealth(%s) failed: %v", cluster, err)
 	}
 }

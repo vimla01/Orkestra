@@ -109,10 +109,10 @@ func TestPersistAndRestoreRoundTrip(t *testing.T) {
 
 	// First "run": register, propagate, save.
 	reg, engine := newControlPlane()
-	if _, err := reg.Register("cluster-a", kubeconfig); err != nil {
+	if _, err := reg.Register("cluster-a", kubeconfig, map[string]string{"region": "eu-west"}); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
-	if err := reg.UpdateHealth("cluster-a", registry.StatusHealthy, 2, 2); err != nil {
+	if err := reg.UpdateHealth("cluster-a", registry.Health{Status: registry.StatusHealthy, NodeCount: 2, ReadyNodes: 2}); err != nil {
 		t.Fatal(err)
 	}
 	deployment, err := propagation.ParseDeployment([]byte(testManifest))
@@ -143,6 +143,9 @@ func TestPersistAndRestoreRoundTrip(t *testing.T) {
 	}
 	if cluster.Status != registry.StatusUnknown || cluster.ReadyNodes != 0 {
 		t.Errorf("health should reset to Unknown after restore, got %+v", cluster)
+	}
+	if cluster.Labels["region"] != "eu-west" {
+		t.Errorf("labels not restored: %v", cluster.Labels)
 	}
 
 	record, err := engine2.Get("default", "web")
@@ -192,7 +195,7 @@ func TestChangeHooksPersistAutomatically(t *testing.T) {
 	reg.SetOnChange(persist)
 	engine.SetOnChange(persist)
 
-	if _, err := reg.Register("cluster-a", kubeconfig); err != nil {
+	if _, err := reg.Register("cluster-a", kubeconfig, nil); err != nil {
 		t.Fatal(err)
 	}
 	state, _ := s.Load()

@@ -11,6 +11,7 @@ import (
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
@@ -117,7 +118,7 @@ func TestCheckCluster_HealthyNodes(t *testing.T) {
 
 	// Register the cluster directly by manipulating the registry.
 	// We use the same clientFactory which will pass the ServerVersion check.
-	_, err := reg.Register("test-cluster", kubeconfigPath)
+	_, err := reg.Register("test-cluster", kubeconfigPath, nil)
 	if err != nil {
 		t.Fatalf("Failed to register cluster: %v", err)
 	}
@@ -159,7 +160,7 @@ func TestCheckCluster_ConnectionError(t *testing.T) {
 
 	// Create registry and register the cluster with the working factory.
 	reg := registry.NewRegistry(workingFactory)
-	_, err := reg.Register("failing-cluster", kubeconfigPath)
+	_, err := reg.Register("failing-cluster", kubeconfigPath, nil)
 	if err != nil {
 		t.Fatalf("Failed to register cluster: %v", err)
 	}
@@ -205,5 +206,62 @@ func TestCheckCluster_NotFound(t *testing.T) {
 	err := agg.CheckCluster(context.Background(), "nonexistent")
 	if err == nil {
 		t.Fatal("Expected error for nonexistent cluster, got nil")
+	}
+}
+
+// nodeWithCapacity builds a node with the given readiness and allocatable
+// CPU (in millicores) and memory (in bytes).
+func nodeWithCapacity(name string, ready bool, cpuMilli, memBytes int64) corev1.Node {
+	condition := corev1.ConditionFalse
+	if ready {
+		condition = corev1.ConditionTrue
+	}
+	return corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: condition}},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:    *resource.NewMilliQuantity(cpuMilli, resource.DecimalSI),
+				corev1.ResourceMemory: *resource.NewQuantity(memBytes, resource.BinarySI),
+			},
+		},
+	}
+}
+
+func TestSummarizeCountsOnlyReadyNodeCapacity(t *testing.T) {
+	health := summarize([]corev1.Node{
+		nodeWithCapacity("ready-1", true, 2000, 4<<30),
+		nodeWithCapacity("ready-2", true, 1500, 2<<30),
+		nodeWithCapacity("down", false, 8000, 32<<30),
+	})
+
+	if health.Status != registry.StatusHealthy {
+		t.Errorf("expected Healthy, got %q", health.Status)
+	}
+	if health.NodeCount != 3 || health.ReadyNodes != 2 {
+		t.Errorf("unexpected node counts: %+v", health)
+	}
+	if health.AllocatableCPUMilli != 3500 {
+		t.Errorf("expected 3500m CPU from the Ready nodes, got %d", health.AllocatableCPUMilli)
+	}
+	if health.AllocatableMemoryBytes != 6<<30 {
+		t.Errorf("expected 6Gi from the Ready nodes, got %d", health.AllocatableMemoryBytes)
+	}
+}
+
+func TestSummarizeWithNoReadyNodesIsUnhealthy(t *testing.T) {
+	health := summarize([]corev1.Node{nodeWithCapacity("down", false, 8000, 32<<30)})
+
+	if health.Status != registry.StatusUnhealthy {
+		t.Errorf("expected Unhealthy, got %q", health.Status)
+	}
+	if health.AllocatableCPUMilli != 0 || health.AllocatableMemoryBytes != 0 {
+		t.Errorf("a cluster with no Ready node has no usable capacity, got %+v", health)
+	}
+}
+
+func TestSummarizeEmptyClusterIsUnhealthy(t *testing.T) {
+	if health := summarize(nil); health.Status != registry.StatusUnhealthy {
+		t.Errorf("expected Unhealthy for a cluster with no nodes, got %q", health.Status)
 	}
 }

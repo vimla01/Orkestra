@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,7 +51,7 @@ func TestRegister(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
 
-	info, err := r.Register("cluster-a", kubeconfig)
+	info, err := r.Register("cluster-a", kubeconfig, nil)
 	if err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
@@ -70,11 +71,11 @@ func TestRegisterDuplicate(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
 
-	if _, err := r.Register("dup", kubeconfig); err != nil {
+	if _, err := r.Register("dup", kubeconfig, nil); err != nil {
 		t.Fatalf("first Register failed: %v", err)
 	}
 
-	_, err := r.Register("dup", kubeconfig)
+	_, err := r.Register("dup", kubeconfig, nil)
 	if err == nil {
 		t.Fatal("expected error when registering duplicate cluster, got nil")
 	}
@@ -84,7 +85,7 @@ func TestDeregister(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
 
-	if _, err := r.Register("to-remove", kubeconfig); err != nil {
+	if _, err := r.Register("to-remove", kubeconfig, nil); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
@@ -111,7 +112,7 @@ func TestGet(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
 
-	if _, err := r.Register("get-me", kubeconfig); err != nil {
+	if _, err := r.Register("get-me", kubeconfig, nil); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
@@ -149,7 +150,7 @@ func TestList(t *testing.T) {
 	names := []string{"alpha", "beta", "gamma"}
 	for _, name := range names {
 		kubeconfig := writeTempKubeconfig(t)
-		if _, err := r.Register(name, kubeconfig); err != nil {
+		if _, err := r.Register(name, kubeconfig, nil); err != nil {
 			t.Fatalf("Register(%q) failed: %v", name, err)
 		}
 	}
@@ -175,11 +176,11 @@ func TestUpdateHealth(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
 
-	if _, err := r.Register("health-test", kubeconfig); err != nil {
+	if _, err := r.Register("health-test", kubeconfig, nil); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
-	if err := r.UpdateHealth("health-test", "Healthy", 5, 4); err != nil {
+	if err := r.UpdateHealth("health-test", Health{Status: StatusHealthy, NodeCount: 5, ReadyNodes: 4}); err != nil {
 		t.Fatalf("UpdateHealth failed: %v", err)
 	}
 
@@ -206,11 +207,11 @@ func TestUpdateHealthTracksUnhealthySince(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
 
-	if _, err := r.Register("flaky", kubeconfig); err != nil {
+	if _, err := r.Register("flaky", kubeconfig, nil); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
-	if err := r.UpdateHealth("flaky", StatusUnhealthy, 1, 0); err != nil {
+	if err := r.UpdateHealth("flaky", Health{Status: StatusUnhealthy, NodeCount: 1}); err != nil {
 		t.Fatalf("UpdateHealth failed: %v", err)
 	}
 	first, _ := r.Get("flaky")
@@ -219,7 +220,7 @@ func TestUpdateHealthTracksUnhealthySince(t *testing.T) {
 	}
 
 	// Staying Unhealthy must not reset the timer.
-	if err := r.UpdateHealth("flaky", StatusUnhealthy, 1, 0); err != nil {
+	if err := r.UpdateHealth("flaky", Health{Status: StatusUnhealthy, NodeCount: 1}); err != nil {
 		t.Fatalf("UpdateHealth failed: %v", err)
 	}
 	second, _ := r.Get("flaky")
@@ -228,7 +229,7 @@ func TestUpdateHealthTracksUnhealthySince(t *testing.T) {
 	}
 
 	// Recovering clears it.
-	if err := r.UpdateHealth("flaky", StatusHealthy, 1, 1); err != nil {
+	if err := r.UpdateHealth("flaky", Health{Status: StatusHealthy, NodeCount: 1, ReadyNodes: 1}); err != nil {
 		t.Fatalf("UpdateHealth failed: %v", err)
 	}
 	recovered, _ := r.Get("flaky")
@@ -240,7 +241,7 @@ func TestUpdateHealthTracksUnhealthySince(t *testing.T) {
 func TestRestore(t *testing.T) {
 	r := NewRegistry(mockClientFactory)
 	kubeconfig := writeTempKubeconfig(t)
-	if _, err := r.Register("existing", kubeconfig); err != nil {
+	if _, err := r.Register("existing", kubeconfig, nil); err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
@@ -266,5 +267,114 @@ func TestRestore(t *testing.T) {
 	}
 	if changed {
 		t.Error("Restore should not trigger the change callback")
+	}
+}
+
+func TestRegisterStoresLabels(t *testing.T) {
+	r := NewRegistry(mockClientFactory)
+	kubeconfig := writeTempKubeconfig(t)
+
+	labels := map[string]string{"region": "eu-west", "tier": "gold"}
+	info, err := r.Register("labelled", kubeconfig, labels)
+	if err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	if info.Labels["region"] != "eu-west" || info.Labels["tier"] != "gold" {
+		t.Errorf("labels not stored: %v", info.Labels)
+	}
+
+	// Mutating the caller's map or the returned copy must not change the
+	// registry's own state.
+	labels["region"] = "mutated"
+	info.Labels["tier"] = "mutated"
+
+	stored, err := r.Get("labelled")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if stored.Labels["region"] != "eu-west" || stored.Labels["tier"] != "gold" {
+		t.Errorf("registry labels were mutated through a copy: %v", stored.Labels)
+	}
+}
+
+func TestRegisterRejectsInvalidLabels(t *testing.T) {
+	r := NewRegistry(mockClientFactory)
+	kubeconfig := writeTempKubeconfig(t)
+
+	_, err := r.Register("bad", kubeconfig, map[string]string{"not a key": "v"})
+	if !errors.Is(err, ErrInvalidLabels) {
+		t.Fatalf("expected ErrInvalidLabels, got %v", err)
+	}
+	if _, err := r.Get("bad"); err == nil {
+		t.Error("cluster should not have been registered with invalid labels")
+	}
+}
+
+func TestSetLabelsReplacesAndClears(t *testing.T) {
+	r := NewRegistry(mockClientFactory)
+	kubeconfig := writeTempKubeconfig(t)
+
+	if _, err := r.Register("relabel", kubeconfig, map[string]string{"region": "eu-west"}); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	changed := 0
+	r.SetOnChange(func() { changed++ })
+
+	info, err := r.SetLabels("relabel", map[string]string{"tier": "gold"})
+	if err != nil {
+		t.Fatalf("SetLabels failed: %v", err)
+	}
+	if _, stale := info.Labels["region"]; stale {
+		t.Errorf("old labels should be replaced, got %v", info.Labels)
+	}
+	if info.Labels["tier"] != "gold" {
+		t.Errorf("new label missing: %v", info.Labels)
+	}
+	if changed != 1 {
+		t.Errorf("expected one change notification, got %d", changed)
+	}
+
+	cleared, err := r.SetLabels("relabel", nil)
+	if err != nil {
+		t.Fatalf("SetLabels(nil) failed: %v", err)
+	}
+	if len(cleared.Labels) != 0 {
+		t.Errorf("expected labels to be cleared, got %v", cleared.Labels)
+	}
+
+	if _, err := r.SetLabels("relabel", map[string]string{"": "v"}); !errors.Is(err, ErrInvalidLabels) {
+		t.Errorf("expected ErrInvalidLabels, got %v", err)
+	}
+	if _, err := r.SetLabels("missing", nil); err == nil {
+		t.Error("expected an error for an unknown cluster")
+	}
+}
+
+func TestUpdateHealthRecordsCapacity(t *testing.T) {
+	r := NewRegistry(mockClientFactory)
+	kubeconfig := writeTempKubeconfig(t)
+
+	if _, err := r.Register("capacity", kubeconfig, nil); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	err := r.UpdateHealth("capacity", Health{
+		Status:                 StatusHealthy,
+		NodeCount:              2,
+		ReadyNodes:             2,
+		AllocatableCPUMilli:    3500,
+		AllocatableMemoryBytes: 8 << 30,
+	})
+	if err != nil {
+		t.Fatalf("UpdateHealth failed: %v", err)
+	}
+
+	info, err := r.Get("capacity")
+	if err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if info.AllocatableCPUMilli != 3500 || info.AllocatableMemoryBytes != 8<<30 {
+		t.Errorf("capacity not recorded: %+v", info)
 	}
 }

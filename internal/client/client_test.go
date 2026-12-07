@@ -84,12 +84,23 @@ func newTestClient(t *testing.T) (*Client, string) {
 func TestClusterRoundTrip(t *testing.T) {
 	c, kubeconfig := newTestClient(t)
 
-	cluster, err := c.RegisterCluster("cluster-a", kubeconfig)
+	cluster, err := c.RegisterCluster("cluster-a", kubeconfig, map[string]string{"region": "eu-west"})
 	if err != nil {
 		t.Fatalf("RegisterCluster failed: %v", err)
 	}
 	if cluster.Endpoint != "https://localhost:6443" {
 		t.Errorf("unexpected endpoint %q", cluster.Endpoint)
+	}
+	if cluster.Labels["region"] != "eu-west" {
+		t.Errorf("expected the registered labels back, got %v", cluster.Labels)
+	}
+
+	relabelled, err := c.SetClusterLabels("cluster-a", map[string]string{"tier": "gold"})
+	if err != nil {
+		t.Fatalf("SetClusterLabels failed: %v", err)
+	}
+	if _, stale := relabelled.Labels["region"]; stale || relabelled.Labels["tier"] != "gold" {
+		t.Errorf("expected labels to be replaced, got %v", relabelled.Labels)
 	}
 
 	clusters, err := c.ListClusters()
@@ -104,10 +115,10 @@ func TestClusterRoundTrip(t *testing.T) {
 func TestServerErrorMessageIsReturned(t *testing.T) {
 	c, kubeconfig := newTestClient(t)
 
-	if _, err := c.RegisterCluster("dup", kubeconfig); err != nil {
+	if _, err := c.RegisterCluster("dup", kubeconfig, nil); err != nil {
 		t.Fatalf("RegisterCluster failed: %v", err)
 	}
-	_, err := c.RegisterCluster("dup", kubeconfig)
+	_, err := c.RegisterCluster("dup", kubeconfig, nil)
 	if err == nil || !strings.Contains(err.Error(), "already registered") {
 		t.Errorf("expected the server's conflict message, got %v", err)
 	}
@@ -115,7 +126,7 @@ func TestServerErrorMessageIsReturned(t *testing.T) {
 
 func TestDeploymentRoundTrip(t *testing.T) {
 	c, kubeconfig := newTestClient(t)
-	if _, err := c.RegisterCluster("cluster-a", kubeconfig); err != nil {
+	if _, err := c.RegisterCluster("cluster-a", kubeconfig, nil); err != nil {
 		t.Fatalf("RegisterCluster failed: %v", err)
 	}
 
