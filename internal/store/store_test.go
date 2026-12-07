@@ -61,7 +61,8 @@ func newControlPlane() (*registry.Registry, *propagation.Engine, *policy.Store) 
 	logger.SetOutput(io.Discard)
 
 	reg := registry.NewRegistry(factory)
-	return reg, propagation.NewEngine(reg, factory, logger), policy.NewStore()
+	policies := policy.NewStore()
+	return reg, propagation.NewEngine(reg, policies, factory, logger), policies
 }
 
 func writeKubeconfig(t *testing.T) string {

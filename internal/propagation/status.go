@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orkestra/internal/policy"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -24,6 +25,15 @@ type Record struct {
 	Clusters     []string        `json:"clusters"`
 	Results      []ClusterResult `json:"results"`
 	PropagatedAt time.Time       `json:"propagatedAt"`
+
+	// Policy is the propagation policy that chose the clusters, empty when
+	// they were named explicitly.
+	Policy string `json:"policy,omitempty"`
+
+	// Placement is the scheduling decision behind Clusters. It describes
+	// the last propagation only: later failovers are listed in Failovers
+	// rather than rewriting it.
+	Placement *policy.Decision `json:"placement,omitempty"`
 
 	// Failovers lists every time the deployment was moved off an unhealthy
 	// cluster since it was last propagated.
@@ -58,13 +68,21 @@ func recordKey(namespace, name string) string {
 }
 
 // saveRecord stores the outcome of a propagation, replacing any earlier one.
-func (e *Engine) saveRecord(deployment *appsv1.Deployment, clusterNames []string, results []ClusterResult) {
+func (e *Engine) saveRecord(
+	deployment *appsv1.Deployment,
+	clusterNames []string,
+	results []ClusterResult,
+	policyName string,
+	decision *policy.Decision,
+) {
 	record := &Record{
 		Namespace:    deployment.Namespace,
 		Name:         deployment.Name,
 		Clusters:     append([]string(nil), clusterNames...),
 		Results:      results,
 		PropagatedAt: time.Now(),
+		Policy:       policyName,
+		Placement:    decision,
 		Deployment:   deployment.DeepCopy(),
 	}
 

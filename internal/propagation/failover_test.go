@@ -162,3 +162,18 @@ func TestFailoverDoesNotOverwriteNewerPropagation(t *testing.T) {
 		t.Errorf("newer record was modified: %+v", record)
 	}
 }
+
+// setCapacity marks a cluster Healthy with one ready node and the given
+// allocatable CPU, so capacity-based ranking can be tested.
+func setCapacity(t *testing.T, env *testEnv, cluster string, cpuMilli int64) {
+	t.Helper()
+	err := env.registry.UpdateHealth(cluster, registry.Health{
+		Status:              registry.StatusHealthy,
+		NodeCount:           1,
+		ReadyNodes:          1,
+		AllocatableCPUMilli: cpuMilli,
+	})
+	if err != nil {
+		t.Fatalf("UpdateHealth(%s) failed: %v", cluster, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,6 +18,10 @@ type FailoverEvent struct {
 	To     string    `json:"to"`
 	At     time.Time `json:"at"`
 	Reason string    `json:"reason"`
+
+	// Policy is the propagation policy that chose the replacement, empty
+	// when it was chosen by capacity alone.
+	Policy string `json:"policy,omitempty"`
 	// CleanupError is set when the deployment could not be removed from the
 	// unhealthy cluster, so a copy may still be running there.
 	CleanupError string `json:"cleanupError,omitempty"`
@@ -48,8 +53,10 @@ func (e *Engine) StartFailover(ctx context.Context, interval, gracePeriod time.D
 }
 
 // ReconcileFailover moves every propagated deployment off clusters that have
-// been Unhealthy for longer than gracePeriod, onto the healthy cluster with
-// the most ready nodes that does not already run it. The number of clusters
+// been Unhealthy for longer than gracePeriod. A deployment propagated under a
+// policy is rescheduled by that policy, so the replacement still satisfies
+// its selector and spread; otherwise the replacement is the healthy cluster
+// with the most capacity that does not already run it. The number of clusters
 // a deployment runs on is preserved. It returns the failovers performed.
 func (e *Engine) ReconcileFailover(ctx context.Context, gracePeriod time.Duration) []FailoverEvent {
 	clusters := make(map[string]*registry.ClusterInfo)
@@ -90,9 +97,12 @@ func (e *Engine) failoverRecord(
 			continue
 		}
 
-		replacement := pickReplacement(clusters, inUse)
+		replacement, byPolicy := e.pickReplacement(record, clusters, inUse)
 		if replacement == nil {
-			logger.WithField("cluster", name).Warn("Cluster is unhealthy but no healthy cluster is available for failover")
+			logger.WithFields(logrus.Fields{
+				"cluster": name,
+				"policy":  record.Policy,
+			}).Warn("Cluster is unhealthy but no eligible cluster is available for failover")
 			continue
 		}
 
@@ -111,6 +121,7 @@ func (e *Engine) failoverRecord(
 			To:     replacement.Name,
 			At:     time.Now(),
 			Reason: "cluster unhealthy since " + failed.UnhealthySince.Format(time.RFC3339),
+			Policy: byPolicy,
 		}
 		if err := e.removeFromCluster(ctx, record, failed); err != nil {
 			event.CleanupError = err.Error()
@@ -148,9 +159,70 @@ func needsFailover(c *registry.ClusterInfo, now time.Time, gracePeriod time.Dura
 		now.Sub(c.UnhealthySince) >= gracePeriod
 }
 
-// pickReplacement returns the Healthy cluster not in inUse with the most
-// ready nodes, breaking ties by name so the choice is deterministic.
-func pickReplacement(clusters map[string]*registry.ClusterInfo, inUse map[string]bool) *registry.ClusterInfo {
+// pickReplacement chooses the cluster a deployment should move to, and
+// reports the policy that chose it, if any.
+//
+// A deployment propagated under a policy is rescheduled by that policy with
+// the clusters it already runs on excluded, so the replacement still honours
+// the policy's selector, spread and capacity ranking. If the policy can no
+// longer place the workload anywhere, nothing is chosen: ignoring the policy
+// to keep the workload running could put it on a cluster the policy
+// deliberately excludes. A policy that has since been deleted, or a
+// deployment propagated to named clusters, falls back to capacity alone.
+func (e *Engine) pickReplacement(
+	record Record,
+	clusters map[string]*registry.ClusterInfo,
+	inUse map[string]bool,
+) (*registry.ClusterInfo, string) {
+	if p := e.policyFor(record); p != nil {
+		// Ask for a single cluster: this is one replacement, not a reschedule
+		// of the whole deployment.
+		single := p.Clone()
+		single.ClusterCount = 1
+
+		exclude := make([]string, 0, len(inUse))
+		for name := range inUse {
+			exclude = append(exclude, name)
+		}
+
+		// Schedule over the same cluster snapshot this reconcile pass is
+		// working from, so the chosen name is always one we hold state for.
+		candidates := make([]*registry.ClusterInfo, 0, len(clusters))
+		for _, c := range clusters {
+			candidates = append(candidates, c)
+		}
+
+		decision, err := policy.Schedule(single, candidates, policy.Options{Exclude: exclude})
+		if err != nil || len(decision.Clusters) == 0 {
+			return nil, p.Name
+		}
+		return clusters[decision.Clusters[0]], p.Name
+	}
+
+	return pickByCapacity(clusters, inUse), ""
+}
+
+// policyFor returns the policy a record was propagated under, or nil if it
+// had none or the policy has since been deleted.
+func (e *Engine) policyFor(record Record) *policy.Policy {
+	if record.Policy == "" || e.policies == nil {
+		return nil
+	}
+
+	p, err := e.policies.Get(record.Policy)
+	if err != nil {
+		e.logger.WithFields(logrus.Fields{
+			"deployment": record.Namespace + "/" + record.Name,
+			"policy":     record.Policy,
+		}).Warn("Policy is gone; falling back to capacity-based failover")
+		return nil
+	}
+	return p
+}
+
+// pickByCapacity returns the Healthy cluster not in inUse with the most
+// capacity, breaking ties by name so the choice is deterministic.
+func pickByCapacity(clusters map[string]*registry.ClusterInfo, inUse map[string]bool) *registry.ClusterInfo {
 	var candidates []*registry.ClusterInfo
 	for _, c := range clusters {
 		if c.Status == registry.StatusHealthy && !inUse[c.Name] {
@@ -162,10 +234,14 @@ func pickReplacement(clusters map[string]*registry.ClusterInfo, inUse map[string
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].ReadyNodes != candidates[j].ReadyNodes {
-			return candidates[i].ReadyNodes > candidates[j].ReadyNodes
+		a, b := candidates[i], candidates[j]
+		if a.AllocatableCPUMilli != b.AllocatableCPUMilli {
+			return a.AllocatableCPUMilli > b.AllocatableCPUMilli
 		}
-		return candidates[i].Name < candidates[j].Name
+		if a.ReadyNodes != b.ReadyNodes {
+			return a.ReadyNodes > b.ReadyNodes
+		}
+		return a.Name < b.Name
 	})
 	return candidates[0]
 }

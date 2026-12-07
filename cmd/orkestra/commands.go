@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/orkestra/internal/api"
 	"github.com/orkestra/internal/client"
 	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/propagation"
@@ -394,11 +395,17 @@ func orDash(value string) string {
 func handleDeployCommand(args []string) {
 	fs, server := newFlagSet("deploy")
 	file := fs.String("file", "", "Deployment manifest file (required)")
-	clusters := fs.String("clusters", "", "Comma-separated cluster names (required)")
+	clusters := fs.String("clusters", "", "Comma-separated cluster names")
+	policyName := fs.String("policy", "", "Propagation policy that chooses the clusters")
 	fs.Parse(args)
 
-	if *file == "" || *clusters == "" {
-		fmt.Fprintln(os.Stderr, "Error: --file and --clusters are required")
+	if *file == "" {
+		fmt.Fprintln(os.Stderr, "Error: --file is required")
+		fs.Usage()
+		os.Exit(1)
+	}
+	if (*clusters == "") == (*policyName == "") {
+		fmt.Fprintln(os.Stderr, "Error: give either --clusters or --policy")
 		fs.Usage()
 		os.Exit(1)
 	}
@@ -408,16 +415,29 @@ func handleDeployCommand(args []string) {
 		fail("reading manifest: %v", err)
 	}
 
-	var targets []string
-	for _, name := range strings.Split(*clusters, ",") {
-		if name = strings.TrimSpace(name); name != "" {
-			targets = append(targets, name)
-		}
-	}
+	c := client.New(*server)
 
-	resp, err := client.New(*server).Propagate(string(manifest), targets)
+	var resp *api.PropagateResponse
+	if *policyName != "" {
+		resp, err = c.PropagateByPolicy(string(manifest), *policyName)
+	} else {
+		var targets []string
+		for _, name := range strings.Split(*clusters, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				targets = append(targets, name)
+			}
+		}
+		resp, err = c.Propagate(string(manifest), targets)
+	}
 	if err != nil {
 		fail("propagating deployment: %v", err)
+	}
+
+	if resp.Policy != "" {
+		fmt.Printf("Policy %s chose: %s\n", resp.Policy, strings.Join(resp.Placement.Clusters, ", "))
+		if resp.Placement.Warning != "" {
+			fmt.Printf("⚠️  %s\n", resp.Placement.Warning)
+		}
 	}
 
 	fmt.Printf("Deployment %s/%s:\n", resp.Namespace, resp.Name)
@@ -459,10 +479,10 @@ func handleDeploymentCommand(args []string) {
 		}
 
 		tw := newTable()
-		fmt.Fprintln(tw, "NAMESPACE\tNAME\tCLUSTERS\tPROPAGATED")
+		fmt.Fprintln(tw, "NAMESPACE\tNAME\tCLUSTERS\tPOLICY\tPROPAGATED")
 		for _, r := range records {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n",
-				r.Namespace, r.Name, strings.Join(r.Clusters, ","), formatTime(r.PropagatedAt))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+				r.Namespace, r.Name, strings.Join(r.Clusters, ","), orDash(r.Policy), formatTime(r.PropagatedAt))
 		}
 		tw.Flush()
 
@@ -487,7 +507,11 @@ func handleDeploymentCommand(args []string) {
 		if status.Ready {
 			overall = "Ready"
 		}
-		fmt.Printf("Deployment %s/%s: %s\n\n", status.Namespace, status.Name, overall)
+		fmt.Printf("Deployment %s/%s: %s\n", status.Namespace, status.Name, overall)
+		if status.Policy != "" {
+			fmt.Printf("Placed by policy %s\n", status.Policy)
+		}
+		fmt.Println()
 
 		tw := newTable()
 		fmt.Fprintln(tw, "CLUSTER\tREADY\tUP-TO-DATE\tAVAILABLE\tSTATUS")
@@ -507,7 +531,11 @@ func handleDeploymentCommand(args []string) {
 		if len(status.Failovers) > 0 {
 			fmt.Println("\nFailovers:")
 			for _, f := range status.Failovers {
-				fmt.Printf("  %s  %s -> %s (%s)\n", formatTime(f.At), f.From, f.To, f.Reason)
+				line := fmt.Sprintf("  %s  %s -> %s (%s)", formatTime(f.At), f.From, f.To, f.Reason)
+				if f.Policy != "" {
+					line += fmt.Sprintf(" [rescheduled by policy %s]", f.Policy)
+				}
+				fmt.Println(line)
 				if f.CleanupError != "" {
 					fmt.Printf("    ⚠️  could not remove from %s: %s\n", f.From, f.CleanupError)
 				}
@@ -570,7 +598,8 @@ Policy Create Options:
 
 Deploy Options:
   --file <path>            Deployment manifest file (required)
-  --clusters <list>        Comma-separated cluster names (required)
+  --clusters <list>        Comma-separated cluster names (or use --policy)
+  --policy <name>          Propagation policy that chooses the clusters
 
 Deployment Status Options:
   --namespace <ns>         Deployment namespace (default: default)`)

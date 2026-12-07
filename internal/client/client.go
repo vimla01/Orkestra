@@ -125,8 +125,18 @@ func policyPath(name string) string {
 
 // Propagate sends a deployment manifest to be applied to the named clusters.
 func (c *Client) Propagate(manifest string, clusters []string) (*api.PropagateResponse, error) {
+	return c.propagate(api.PropagateRequest{Manifest: manifest, Clusters: clusters})
+}
+
+// PropagateByPolicy sends a deployment manifest to be applied to whichever
+// clusters the named policy chooses.
+func (c *Client) PropagateByPolicy(manifest, policyName string) (*api.PropagateResponse, error) {
+	return c.propagate(api.PropagateRequest{Manifest: manifest, Policy: policyName})
+}
+
+// propagate posts a propagation request.
+func (c *Client) propagate(body api.PropagateRequest) (*api.PropagateResponse, error) {
 	var resp api.PropagateResponse
-	body := api.PropagateRequest{Manifest: manifest, Clusters: clusters}
 	if err := c.do(http.MethodPost, "/api/v1/deployments", body, &resp); err != nil {
 		return nil, err
 	}

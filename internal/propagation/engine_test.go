@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
 	appsv1 "k8s.io/api/apps/v1"
@@ -58,6 +59,7 @@ spec:
 // testEnv wires a registry and engine to one fake clientset per cluster.
 type testEnv struct {
 	registry *registry.Registry
+	policies *policy.Store
 	engine   *Engine
 	clients  map[string]*fake.Clientset // keyed by cluster name
 }
@@ -67,7 +69,7 @@ type testEnv struct {
 func newTestEnv(t *testing.T, clusterNames ...string) *testEnv {
 	t.Helper()
 
-	env := &testEnv{clients: map[string]*fake.Clientset{}}
+	env := &testEnv{clients: map[string]*fake.Clientset{}, policies: policy.NewStore()}
 	byPath := map[string]*fake.Clientset{}
 	factory := func(path string) (kubernetes.Interface, error) {
 		if c, ok := byPath[path]; ok {
@@ -93,7 +95,7 @@ func newTestEnv(t *testing.T, clusterNames ...string) *testEnv {
 
 	logger := logrus.New()
 	logger.SetOutput(io.Discard)
-	env.engine = NewEngine(env.registry, factory, logger)
+	env.engine = NewEngine(env.registry, env.policies, factory, logger)
 	return env
 }
 

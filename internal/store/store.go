@@ -49,6 +49,8 @@ type DeploymentState struct {
 	Clusters     []string                    `json:"clusters"`
 	Results      []propagation.ClusterResult `json:"results"`
 	PropagatedAt time.Time                   `json:"propagatedAt"`
+	Policy       string                      `json:"policy,omitempty"`
+	Placement    *policy.Decision            `json:"placement,omitempty"`
 	Failovers    []propagation.FailoverEvent `json:"failovers,omitempty"`
 	Deployment   *appsv1.Deployment          `json:"deployment"`
 }
@@ -166,6 +168,8 @@ func Snapshot(reg *registry.Registry, engine *propagation.Engine, policies *poli
 			Clusters:     r.Clusters,
 			Results:      r.Results,
 			PropagatedAt: r.PropagatedAt,
+			Policy:       r.Policy,
+			Placement:    r.Placement,
 			Failovers:    r.Failovers,
 			Deployment:   r.Deployment,
 		})
@@ -198,6 +202,8 @@ func Restore(state *State, reg *registry.Registry, engine *propagation.Engine, p
 			Clusters:     d.Clusters,
 			Results:      d.Results,
 			PropagatedAt: d.PropagatedAt,
+			Policy:       d.Policy,
+			Placement:    d.Placement,
 			Failovers:    d.Failovers,
 			Deployment:   d.Deployment,
 		})

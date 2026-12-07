@@ -71,10 +71,11 @@ func newTestClient(t *testing.T) (*Client, string) {
 	logger.SetOutput(io.Discard)
 
 	reg := registry.NewRegistry(factory)
+	policies := policy.NewStore()
 	srv := api.NewServer(0, reg,
 		health.NewAggregator(reg, factory, 0, logger),
-		propagation.NewEngine(reg, factory, logger),
-		policy.NewStore(),
+		propagation.NewEngine(reg, policies, factory, logger),
+		policies,
 		logger)
 
 	ts := httptest.NewServer(srv.Handler())
@@ -219,5 +220,38 @@ func TestPolicyRoundTrip(t *testing.T) {
 	}
 	if _, err := c.GetPolicy("web-tier"); err == nil {
 		t.Error("expected an error for a deleted policy")
+	}
+}
+
+func TestPropagateByPolicy(t *testing.T) {
+	c, kubeconfig := newTestClient(t)
+
+	if _, err := c.RegisterCluster("cluster-a", kubeconfig, map[string]string{"tier": "web"}); err != nil {
+		t.Fatalf("RegisterCluster failed: %v", err)
+	}
+	if _, err := c.CreatePolicy(&policy.Policy{
+		Name:        "web-tier",
+		MatchLabels: map[string]string{"tier": "web"},
+	}); err != nil {
+		t.Fatalf("CreatePolicy failed: %v", err)
+	}
+
+	resp, err := c.PropagateByPolicy(testManifest, "web-tier")
+	if err != nil {
+		t.Fatalf("PropagateByPolicy failed: %v", err)
+	}
+	if resp.Policy != "web-tier" || resp.Placement == nil {
+		t.Fatalf("expected the policy and placement in the response, got %+v", resp)
+	}
+	if len(resp.Results) != 1 || resp.Results[0].Cluster != "cluster-a" {
+		t.Errorf("unexpected results %+v", resp.Results)
+	}
+
+	records, err := c.ListDeployments()
+	if err != nil {
+		t.Fatalf("ListDeployments failed: %v", err)
+	}
+	if len(records) != 1 || records[0].Policy != "web-tier" {
+		t.Errorf("expected the record to name the policy, got %+v", records)
 	}
 }

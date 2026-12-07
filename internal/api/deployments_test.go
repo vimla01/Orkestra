@@ -61,9 +61,10 @@ func setupDeployServer(t *testing.T) *mux.Router {
 		t.Fatalf("failed to register cluster: %v", err)
 	}
 	agg := health.NewAggregator(reg, factory, 0, logger)
-	engine := propagation.NewEngine(reg, factory, logger)
+	policies := policy.NewStore()
+	engine := propagation.NewEngine(reg, policies, factory, logger)
 
-	return newRouter(NewServer(0, reg, agg, engine, policy.NewStore(), logger))
+	return newRouter(NewServer(0, reg, agg, engine, policies, logger))
 }
 
 func postDeployment(t *testing.T, router *mux.Router, body PropagateRequest) *httptest.ResponseRecorder {
@@ -164,5 +165,74 @@ func TestHandleGetDeploymentStatusNotFound(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected status 404, got %d", rec.Code)
+	}
+}
+
+func TestPropagateByPolicy(t *testing.T) {
+	srv, kubeconfigPath := setupTestServer(t)
+	router := newRouter(srv)
+
+	if _, err := srv.registry.Register("web-a", kubeconfigPath, map[string]string{"tier": "web"}); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	if _, err := srv.policies.Create(&policy.Policy{
+		Name:        "web-tier",
+		MatchLabels: map[string]string{"tier": "web"},
+	}); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	rec := postDeployment(t, router, PropagateRequest{Manifest: testManifest, Policy: "web-tier"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp PropagateResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if resp.Policy != "web-tier" {
+		t.Errorf("expected the policy in the response, got %q", resp.Policy)
+	}
+	if resp.Placement == nil || len(resp.Placement.Clusters) != 1 || resp.Placement.Clusters[0] != "web-a" {
+		t.Errorf("expected the placement in the response, got %+v", resp.Placement)
+	}
+	if len(resp.Results) != 1 || resp.Results[0].Cluster != "web-a" {
+		t.Errorf("expected the deployment applied to web-a, got %+v", resp.Results)
+	}
+}
+
+func TestPropagateByPolicyErrors(t *testing.T) {
+	srv, kubeconfigPath := setupTestServer(t)
+	router := newRouter(srv)
+
+	if _, err := srv.registry.Register("batch", kubeconfigPath, map[string]string{"tier": "batch"}); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	if _, err := srv.policies.Create(&policy.Policy{
+		Name:        "web-tier",
+		MatchLabels: map[string]string{"tier": "web"},
+	}); err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		body PropagateRequest
+		want int
+	}{
+		{"unknown policy", PropagateRequest{Manifest: testManifest, Policy: "missing"}, http.StatusNotFound},
+		{"nothing eligible", PropagateRequest{Manifest: testManifest, Policy: "web-tier"}, http.StatusConflict},
+		{"both targets", PropagateRequest{Manifest: testManifest, Policy: "web-tier", Clusters: []string{"batch"}}, http.StatusBadRequest},
+		{"no targets", PropagateRequest{Manifest: testManifest}, http.StatusBadRequest},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postDeployment(t, router, tc.body)
+			if rec.Code != tc.want {
+				t.Errorf("expected status %d, got %d: %s", tc.want, rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

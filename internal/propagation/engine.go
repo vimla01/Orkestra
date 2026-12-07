@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orkestra/internal/policy"
 	"github.com/orkestra/internal/registry"
 	"github.com/sirupsen/logrus"
 	appsv1 "k8s.io/api/apps/v1"
@@ -43,6 +44,7 @@ type ClusterResult struct {
 // and remembers each propagation so its status can be queried later.
 type Engine struct {
 	registry      *registry.Registry
+	policies      *policy.Store
 	clientFactory func(string) (kubernetes.Interface, error)
 	logger        *logrus.Logger
 
@@ -82,13 +84,17 @@ func (e *Engine) Restore(records []Record) {
 }
 
 // NewEngine creates a new propagation Engine with the given dependencies.
+// The policy store is what PropagateByPolicy and policy-aware failover
+// schedule against.
 func NewEngine(
 	registry *registry.Registry,
+	policies *policy.Store,
 	clientFactory func(string) (kubernetes.Interface, error),
 	logger *logrus.Logger,
 ) *Engine {
 	return &Engine{
 		registry:      registry,
+		policies:      policies,
 		clientFactory: clientFactory,
 		logger:        logger,
 		records:       make(map[string]*Record),
@@ -108,6 +114,52 @@ func (e *Engine) Propagate(ctx context.Context, deployment *appsv1.Deployment, c
 	if len(clusterNames) == 0 {
 		return nil, fmt.Errorf("at least one target cluster is required")
 	}
+	return e.propagate(ctx, deployment, clusterNames, "", nil)
+}
+
+// PropagateByPolicy schedules the named policy over the registered clusters
+// and applies the deployment to whichever clusters it chooses, so the target
+// set follows current cluster health and capacity rather than being typed
+// out by hand.
+//
+// The decision is returned and recorded alongside the propagation, so the
+// placement can be explained afterwards. Scheduling happens before anything
+// is applied: an unknown policy or a policy that matches no usable cluster
+// fails the request without touching any cluster.
+func (e *Engine) PropagateByPolicy(ctx context.Context, deployment *appsv1.Deployment, policyName string) ([]ClusterResult, *policy.Decision, error) {
+	if e.policies == nil {
+		return nil, nil, fmt.Errorf("policy-based propagation is not configured")
+	}
+
+	p, err := e.policies.Get(policyName)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	decision, err := policy.Schedule(p, e.registry.List(), policy.Options{})
+	if err != nil {
+		return nil, decision, err
+	}
+
+	e.logger.WithFields(logrus.Fields{
+		"deployment": deployment.Namespace + "/" + deployment.Name,
+		"policy":     p.Name,
+		"clusters":   decision.Clusters,
+	}).Info("Policy chose the target clusters")
+
+	results, err := e.propagate(ctx, deployment, decision.Clusters, p.Name, decision)
+	return results, decision, err
+}
+
+// propagate applies the deployment to the named clusters and records the
+// outcome, attributing it to a policy when one chose the clusters.
+func (e *Engine) propagate(
+	ctx context.Context,
+	deployment *appsv1.Deployment,
+	clusterNames []string,
+	policyName string,
+	decision *policy.Decision,
+) ([]ClusterResult, error) {
 
 	clusters := make([]*registry.ClusterInfo, len(clusterNames))
 	seen := make(map[string]bool, len(clusterNames))
@@ -135,7 +187,7 @@ func (e *Engine) Propagate(ctx context.Context, deployment *appsv1.Deployment, c
 	}
 	wg.Wait()
 
-	e.saveRecord(deployment, clusterNames, results)
+	e.saveRecord(deployment, clusterNames, results, policyName, decision)
 	return results, nil
 }
 

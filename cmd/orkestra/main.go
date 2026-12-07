@@ -82,11 +82,11 @@ func main() {
 	healthInterval := time.Duration(cfg.Health.PollIntervalSeconds) * time.Second
 	aggregator := health.NewAggregator(reg, clientFactory, healthInterval, logger)
 
-	// Create propagation engine
-	engine := propagation.NewEngine(reg, clientFactory, logger)
-
 	// Create the propagation policy store
 	policies := policy.NewStore()
+
+	// Create propagation engine
+	engine := propagation.NewEngine(reg, policies, clientFactory, logger)
 
 	// Restore saved state and persist every change from here on
 	if cfg.Storage.Path != "" {
