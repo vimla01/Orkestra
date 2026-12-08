@@ -6,6 +6,15 @@ KUBECONFIG_DIR="$DEMO_DIR/kubeconfigs"
 CLUSTERS=(orkestra-a orkestra-b orkestra-c)
 DEMO_IMAGE="nginx:1.27-alpine"
 
+# Labels the demo registers each cluster with. The policy selects on tier and
+# spreads across region, so every cluster is a candidate but only one per
+# region is chosen.
+declare -A CLUSTER_LABELS=(
+	[orkestra-a]="tier=web,region=eu-west"
+	[orkestra-b]="tier=web,region=us-east"
+	[orkestra-c]="tier=web,region=ap-south"
+)
+
 bold=$'\033[1m'; green=$'\033[32m'; yellow=$'\033[33m'; red=$'\033[31m'; reset=$'\033[0m'
 
 step() { printf '\n%s==> %s%s\n' "$bold" "$*" "$reset"; }

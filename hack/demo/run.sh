@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end Orkestra demo on local kind clusters:
-#   register 3 clusters -> propagate nginx to 2 of them -> kill one cluster
-#   -> watch Orkestra fail the deployment over to the spare cluster.
+#   register 3 labelled clusters -> define a propagation policy -> let it
+#   place nginx on 2 of them -> kill one cluster -> watch Orkestra reschedule
+#   the deployment through the same policy onto the spare cluster.
 #
 # Run `make demo-up` first. The control plane runs only for the length of
 # this script; the clusters are left running for further experiments.
@@ -17,7 +18,8 @@ done
 cd "$ROOT"
 ORK="$ROOT/bin/orkestra"
 SERVER_LOG="$DEMO_DIR/server.log"
-FAILED_CLUSTER="orkestra-a"
+# Set once the policy has chosen its targets, below.
+FAILED_CLUSTER=""
 export ORKESTRA_SERVER="http://localhost:8080"
 
 server_pid=""
@@ -27,7 +29,9 @@ cleanup() {
 		wait "$server_pid" 2>/dev/null || true
 	fi
 	# Bring the stopped cluster back so the next run starts from a clean slate.
-	docker start "$FAILED_CLUSTER-control-plane" >/dev/null 2>&1 || true
+	if [[ -n "$FAILED_CLUSTER" ]]; then
+		docker start "$FAILED_CLUSTER-control-plane" >/dev/null 2>&1 || true
+	fi
 }
 trap cleanup EXIT
 
@@ -59,12 +63,13 @@ wait_for "control plane to start" 20 curl -sf "$ORKESTRA_SERVER/api/v1/health"
 ok "listening on $ORKESTRA_SERVER"
 [[ -f dashboard/dist/index.html ]] && info "Dashboard: $ORKESTRA_SERVER  (open it now to watch the failover live)"
 
-step "Registering member clusters"
+step "Registering member clusters with labels"
 for cluster in "${CLUSTERS[@]}"; do
+	labels="${CLUSTER_LABELS[$cluster]}"
 	# Wait for each API server to accept connections after a restart.
 	wait_for "$cluster API server" 60 \
-		"$ORK" cluster register --name "$cluster" --kubeconfig "$KUBECONFIG_DIR/$cluster.yaml"
-	ok "$cluster"
+		"$ORK" cluster register --name "$cluster" --kubeconfig "$KUBECONFIG_DIR/$cluster.yaml" --labels "$labels"
+	ok "$cluster  ($labels)"
 done
 
 all_healthy() {
@@ -74,8 +79,26 @@ step "Waiting for the first health checks"
 wait_for "all clusters Healthy" 60 all_healthy
 "$ORK" cluster list
 
-step "Propagating examples/nginx-deployment.yaml to orkestra-a and orkestra-b"
-"$ORK" deploy --file examples/nginx-deployment.yaml --clusters orkestra-a,orkestra-b
+step "Defining a propagation policy: two web clusters, one per region"
+"$ORK" policy create --name web-tier --match tier=web --count 2 --spread-by region \
+	--description "web workloads, spread across regions" --replace
+"$ORK" policy show web-tier
+
+step "Propagating examples/nginx-deployment.yaml by policy"
+"$ORK" deploy --file examples/nginx-deployment.yaml --policy web-tier
+
+# Read back where the policy actually placed the deployment, rather than
+# assuming an order: the scheduler ranks by live capacity, so the targets can
+# differ between runs or hosts.
+mapfile -t TARGETS < <("$ORK" deployment list | awk '$2 == "web" { print $3 }' | tr ',' '\n')
+[[ ${#TARGETS[@]} -eq 2 ]] || die "expected the policy to choose 2 clusters, got: ${TARGETS[*]}"
+FAILED_CLUSTER="${TARGETS[0]}"
+SPARE_CLUSTER=""
+for cluster in "${CLUSTERS[@]}"; do
+	[[ " ${TARGETS[*]} " == *" $cluster "* ]] || SPARE_CLUSTER="$cluster"
+done
+[[ -n "$SPARE_CLUSTER" ]] || die "no cluster left over for failover"
+info "policy chose ${TARGETS[*]}; $SPARE_CLUSTER is the spare"
 
 deployment_ready() {
 	"$ORK" deployment status web | head -1 | grep -q ': Ready$'
@@ -95,15 +118,18 @@ wait_for "$FAILED_CLUSTER to be marked Unhealthy" 60 cluster_unhealthy
 "$ORK" cluster list
 
 failed_over() {
-	"$ORK" deployment list | grep '^default ' | grep -q orkestra-c
+	"$ORK" deployment list | grep '^default ' | grep -q "$SPARE_CLUSTER"
 }
 step "Waiting out the 15s grace period for failover"
-wait_for "web to fail over to orkestra-c" 90 failed_over
-ok "Orkestra moved web off $FAILED_CLUSTER"
+wait_for "web to fail over to $SPARE_CLUSTER" 90 failed_over
+ok "Orkestra rescheduled web off $FAILED_CLUSTER through policy web-tier"
 
 step "Waiting for the rollout on the new cluster"
 wait_for "web to roll out after failover" 180 deployment_ready
 "$ORK" deployment status web
+
+step "The policy's view after the move"
+"$ORK" policy show web-tier
 
 step "Demo complete"
 if [[ -t 0 && -f dashboard/dist/index.html ]]; then
